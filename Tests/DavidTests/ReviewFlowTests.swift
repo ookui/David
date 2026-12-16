@@ -129,3 +129,43 @@ struct RefereeAndTechniqueTests {
         #expect(throws: LocalError.self) { try TechniqueCoach.parse(#"{"summary":"","items":[],"priority":"","drill":"","check":""}"#, model: "x") }
     }
 }
+
+@Suite("冰场尺寸与方位")
+struct RinkGeometryTests {
+    @Test func boardFollowsTheIIHFRink() {
+        let g = RinkGeometry.self
+        #expect(g.aspect == 2)
+        #expect(abs(g.metres(g.goalLine, 0) - 4) < 1e-9)
+        #expect(abs(g.metres(g.blueLine, 0) - 22.86) < 1e-9)
+        #expect(abs(g.metres(1 - 2 * g.blueLine, 0) - 14.28) < 1e-6)
+        #expect(abs(g.metres(0, g.circleRadius) - 4.5) < 1e-9)
+    }
+
+    @Test func goalLineFollowsTheBlueLineSlantInAnObliqueView() throws {
+        // Goal mouth at mid depth; blue line leans to the left nearer the camera.
+        let sample = IceZoneSample(time: 0, zone: .left, goal: CGPoint(x: 0.30, y: 0.50),
+                                   blue: IceBlueLine(slope: -0.6, intercept: 1.0))
+        let map = IceMap(sample: sample, depth: CGRect(x: 0, y: 0.4, width: 1, height: 0.4))
+        // Near the camera the goal line has moved left with the slant, so a skater
+        // straight below the goal mouth is already in front of the goal line.
+        let near = try #require(map.project(CGPoint(x: 0.30, y: 0.80)))
+        #expect(near.x > RinkGeometry.goalLine)
+        let behind = try #require(map.project(CGPoint(x: 0.08, y: 0.80)))
+        #expect(behind.x < RinkGeometry.goalLine)
+    }
+
+    @Test func positionsAreNamedFromOurAttack() {
+        let hero = RinkToken(role: .focus)
+        var token = hero
+        for i in 0..<10 {
+            token.insert(RinkSample(time: Double(i) * 0.1, point: CGPoint(x: 0.2 + 0.02 * Double(i), y: 0.3), knownNumber: true))
+        }
+        let right = StageReview.analyze(play: RinkPlay(tokens: [token]), start: 0, end: 1, direction: .right).first
+        #expect(right?.observation.hasPrefix("在本方防区左路向前") == true)
+        let left = StageReview.analyze(play: RinkPlay(tokens: [token]), start: 0, end: 1, direction: .left).first
+        #expect(left?.observation.hasPrefix("在进攻区右路回撤") == true)
+        let unknown = StageReview.analyze(play: RinkPlay(tokens: [token]), start: 0, end: 1).first
+        #expect(unknown?.observation.contains("白板左端区") == true)
+        #expect(unknown?.observation.contains("左路") == false)
+    }
+}

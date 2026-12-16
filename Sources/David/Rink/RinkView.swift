@@ -37,6 +37,9 @@ struct RinkView: View {
     let simulation: Bool
     let coaching: Bool
     var decision: Double? = nil
+    /// Attack direction saved for this recording, used until the clip sets one.
+    var defaultAttack: AttackDirection = .unknown
+    var onAttack: (AttackDirection) -> Void = { _ in }
     @Binding var board: RinkBoard
     let askAI: (String, Double, TacticalContext?) -> Void
     @EnvironmentObject private var store: LibraryStore
@@ -140,26 +143,19 @@ struct RinkView: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            heading
-            if draft != nil { calibrationToolbar }
-            else {
-                if !coaching || editingLineup { tools }
-                if coaching { stagePanel }
-            }
-            HStack(spacing: 10) {
+        HStack(spacing: 0) {
+            controlColumn.frame(width: 272)
+            Divider()
+            // Video above, board below: both get the full width of the page.
+            VStack(spacing: 8) {
                 if videoVisible { videoPanel }
                 else { boardPanel(comparison:true) }
                 boardPanel(comparison:false)
+                transport.disabled(draft != nil)
             }
+            .padding(12)
             .frame(maxWidth:.infinity,maxHeight:.infinity)
-            .frame(minHeight:188)
-            if coaching && draft == nil {
-                if !notice.isEmpty || !failure.isEmpty || lostFocus != nil || currentAdvice != nil || tool != .move { hint }
-            } else { hint }
-            transport.disabled(draft != nil)
         }
-        .padding(14)
         .frame(maxWidth:.infinity,maxHeight:.infinity)
         .onAppear { open() }
         .onChange(of:media) { _,_ in open() }
@@ -229,131 +225,203 @@ struct RinkView: View {
         }
     }
 
-    /// Page header: the tactics mode on the left (a child of the “战术复盘” tab),
-    /// the mode's own main actions next to it, and everything else in “更多”.
-    private var heading: some View {
-        HStack(spacing:9) {
-            Text("模式").font(.callout).foregroundStyle(.secondary)
-            Picker("模式",selection:Binding<SectionID>(get:{ store.section },set:{ store.section = $0 })) {
-                ForEach(SectionID.tactics) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).labelsHidden().controlSize(.small).frame(width:270)
-            Divider().frame(height:18)
-            if simulation {
-                Menu {
-                    Button("恢复真实站位") { restore() }
-                    Divider()
-                    ForEach(board.plans) { value in
-                        Button("\(value.name) · \(rinkTime(value.time))") { choosePlan(value) }
-                            .disabled(value.time < start || value.time > end)
+    private var attack: AttackDirection {
+        let saved = board.review?.direction ?? .unknown
+        return saved == .unknown ? defaultAttack : saved
+    }
+
+    private func setAttack(_ direction: AttackDirection) {
+        player.pause()
+        var value = board.review ?? ReviewSettings()
+        value.direction = direction
+        value.response = nil
+        board.review = value
+        onAttack(direction)
+    }
+
+    private var modeNote: String {
+        if simulation { return "暂停在做决定的时刻，新建推演，再摆出另一种选择。" }
+        if coaching { return "按转向和轨迹中断分段。逐段播放，对照实际滑行和建议路线。" }
+        return "录像和白板同步。可修正阵营，或暂停后向 AI 提问。"
+    }
+
+    /// Second column: everything that controls the page, from top to bottom
+    /// in the order it is used. The video and board get the whole third column.
+    private var controlColumn: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:16) {
+                VStack(alignment:.leading,spacing:4) {
+                    Text(store.section.rawValue).font(.title3.bold())
+                    Text(modeNote).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+                if let progress = analysisProgress {
+                    HStack { ProgressView(value:progress); Text("识别球员 \(Int(progress * 100))%").monospacedDigit() }
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if mapping {
+                    HStack { ProgressView().controlSize(.small); Text("识别冰面") }.font(.caption).foregroundStyle(.secondary)
+                }
+                if draft != nil {
+                    group("校准冰面") { calibrationControls }
+                } else {
+                    group("我方进攻方向") {
+                        Picker("我方进攻方向",selection:Binding(get:{ attack },set:{ setAttack($0) })) {
+                            ForEach(AttackDirection.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden()
+                        Text(attack == .unknown ? "请先确认：白板哪一端是本方球门。方向错了，攻防建议会全部反过来。"
+                             : "白板\(attack == .right ? "左" : "右")端是本方球门，\(attack == .right ? "右" : "左")端是对方球门。本段录像的其他片段共用这个设定，换节后请重新确认。")
+                            .font(.caption).foregroundStyle(attack == .unknown ? Color.orange : Color.secondary)
+                            .fixedSize(horizontal:false,vertical:true)
                     }
-                    if plan != nil {
-                        Divider()
-                        Button("重命名…") { beginPlan(rename:true) }
-                        Button("删除当前推演…",role:.destructive) { confirmDelete = true }
+                    if simulation { group("推演方案") { planControls } }
+                    if coaching { stagePanel }
+                    if !coaching {
+                        Button { askQuestion() } label: {
+                            Label("战术提问",systemImage:"bubble.left.and.bubble.right").frame(maxWidth:.infinity)
+                        }
+                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .disabled(analysisProgress != nil && board.detected == nil)
                     }
-                } label: {
-                    Text(plan?.name ?? "真实站位").lineLimit(1)
-                }.frame(maxWidth:168)
-                Button("新建推演",systemImage:"plus") { beginPlan(rename:false) }
-                    .disabled(analysisProgress != nil && board.detected == nil)
-                Button("恢复实况") { restore() }.disabled(plan == nil)
-            }
-            if !coaching {
-                Button("战术提问",systemImage:"bubble.left.and.bubble.right") { askQuestion() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(draft != nil || (analysisProgress != nil && board.detected == nil))
-            } else {
-                Toggle("修正站位",isOn:$editingLineup).toggleStyle(.button)
-                    .help("显示白板编辑工具：改阵营、移动或隐藏棋子")
-            }
-            if let progress = analysisProgress {
-                ProgressView(value:progress).frame(width:70)
-                Text("识别球员 \(Int(progress * 100))%").monospacedDigit().foregroundStyle(.secondary)
-            } else if mapping {
-                ProgressView().controlSize(.small)
-                Text("识别冰面").foregroundStyle(.secondary)
-            }
-            Spacer(minLength:4)
-            if let item = currentAdvice {
-                Button("查看建议") { showingReply = true }
-                    .popover(isPresented:$showingReply) {
-                        ScrollView {
-                            VStack(alignment:.leading,spacing:10) {
-                                Text(item.label).font(.headline)
-                                Text(item.reply).textSelection(.enabled).lineLimit(nil)
-                                if !item.canShowInMovie(on:board) {
-                                    Text("缺少原来的校准或终点超出画面，仅在白板显示。").foregroundStyle(.secondary)
-                                }
-                            }.frame(maxWidth:.infinity,alignment:.leading).padding()
-                        }.frame(width:360,height:230)
+                    if coaching {
+                        DisclosureGroup("修正站位",isExpanded:$editingLineup) { tools.padding(.top,6) }.font(.headline)
+                    } else {
+                        group("白板编辑") { tools }
                     }
+                    adviceControls
+                    DisclosureGroup("冰面与显示") { displayControls.padding(.top,6) }.font(.headline)
+                }
+                hint
             }
-            moreMenu
+            .padding(14)
+            .frame(maxWidth:.infinity,alignment:.leading)
         }
-        .font(.callout).lineLimit(1)
         .sheet(isPresented:$showingNotes) { notesSheet }
+    }
+
+    private func group<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text(title).font(.headline)
+            content()
+        }
+    }
+
+    @ViewBuilder private var planControls: some View {
+        Menu {
+            Button("恢复真实站位") { restore() }
+            Divider()
+            ForEach(board.plans) { value in
+                Button("\(value.name) · \(rinkTime(value.time))") { choosePlan(value) }
+                    .disabled(value.time < start || value.time > end)
+            }
+            if plan != nil {
+                Divider()
+                Button("重命名…") { beginPlan(rename:true) }
+                Button("删除当前推演…",role:.destructive) { confirmDelete = true }
+            }
+        } label: {
+            Text(plan?.name ?? "真实站位").lineLimit(1)
+        }
+        HStack {
+            Button("新建推演",systemImage:"plus") { beginPlan(rename:false) }
+                .disabled(analysisProgress != nil && board.detected == nil)
+            Button("恢复实况") { restore() }.disabled(plan == nil)
+        }
+    }
+
+    @ViewBuilder private var adviceControls: some View {
+        let notes = store.clip?.notes ?? []
+        if !suggestions.isEmpty || !notes.isEmpty {
+            group("AI 记录") {
+                if let item = currentAdvice {
+                    Button("查看当前建议") { showingReply = true }
+                        .popover(isPresented:$showingReply) {
+                            ScrollView {
+                                VStack(alignment:.leading,spacing:10) {
+                                    Text(item.label).font(.headline)
+                                    Text(item.reply).textSelection(.enabled).lineLimit(nil)
+                                    if !item.canShowInMovie(on:board) {
+                                        Text("缺少原来的校准或终点超出画面，仅在白板显示。").foregroundStyle(.secondary)
+                                    }
+                                }.frame(maxWidth:.infinity,alignment:.leading).padding()
+                            }.frame(width:360,height:230)
+                        }
+                }
+                if !suggestions.isEmpty {
+                    Toggle("显示 AI 建议箭头",isOn:$showArrows)
+                    Menu("AI 建议路线 · \(suggestions.count)") {
+                        ForEach(suggestions) { item in Button(rinkTime(item.time)+" · "+item.label) { reveal(item) } }
+                    }
+                }
+                Button("问答记录 · \(notes.count)") { showingNotes = true }.disabled(notes.isEmpty)
+                if coaching { Button("战术提问…") { askQuestion() } }
+            }
+        }
+    }
+
+    @ViewBuilder private var displayControls: some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text(iceMap.title + (failure.isEmpty ? " · \(count) 人" : " · 识别未完成")).font(.caption).foregroundStyle(.secondary)
+            Button("校准冰面（点四个冰面标记）") {
+                player.pause()
+                draft = RinkDraft(time:t)
+                region = .full
+                tool = .move
+                selected = nil
+                notice = ""
+            }.disabled(simulation || !player.available)
+            .help("录像有斜角，自动估算会有偏差。在录像和白板上各点同样的四个标记（如圈点、蓝线与板墙交点），位置就按透视准确还原。")
+            if registered?.fixed == true && !simulation {
+                Button("停止沿用校准") {
+                    player.pause()
+                    register(RinkRegistration(time:t,image:[],ice:[],fixed:false))
+                }
+            }
+            if !demo {
+                Menu("拍摄区域 · " + (board.area == nil ? "自动" : iceMap.zone.title)) {
+                    Button("自动识别") { commit { $0.area = nil } }
+                    Divider()
+                    ForEach([IceZone.left,.center,.right,.full],id:\.self) { zone in
+                        Button("指定为" + zone.title) { commit { $0.area = zone } }
+                    }
+                }.disabled(registered != nil || plan != nil)
+                Button("重新识别其他球员") { refresh += 1 }.disabled(analysisProgress != nil)
+            }
+            Picker("视角",selection:$region) {
+                ForEach(RinkRegion.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+            }
+            Picker("路线",selection:$routes) {
+                ForEach(RinkRoutes.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+            }
+            if coaching { Toggle("显示建议路线",isOn:$routeComparison) }
+        }
+    }
+
+    private var calibrationControls: some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text(draft?.instruction ?? "").font(.callout).fixedSize(horizontal:false,vertical:true)
+            Text("已配对 \(draft?.ice.count ?? 0) / 4").monospacedDigit()
+            Toggle("固定机位，连续投影",isOn:Binding(get:{draft?.fixed ?? false},set:{draft?.fixed = $0}))
+            HStack {
+                Button("撤回一点") {
+                    if draft?.needsVideo == true { _ = draft?.ice.popLast() }
+                    else { _ = draft?.video.popLast() }
+                }.disabled(draft?.video.isEmpty != false)
+                Button("取消") { draft = nil }
+            }
+            Button("应用校准") {
+                if let draft, draft.complete, draft.registration.transform != nil {
+                    register(draft.registration)
+                    self.draft = nil
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(draft?.complete != true || draft?.registration.transform == nil)
+        }
     }
 
     private func askQuestion() {
         player.pause()
         if let plan { player.seek(plan.time) }
         asking = true
-    }
-
-    /// Settings that are needed now and then: ice registration, recognition,
-    /// display options and the question record.
-    private var moreMenu: some View {
-        Menu {
-            Section("冰面与识别") {
-                Button("校准冰面…") {
-                    player.pause()
-                    draft = RinkDraft(time:t)
-                    region = .full
-                    tool = .move
-                    selected = nil
-                    notice = ""
-                }.disabled(simulation || !player.available || draft != nil)
-                if registered?.fixed == true && draft == nil && !simulation {
-                    Button("停止沿用校准") {
-                        player.pause()
-                        register(RinkRegistration(time:t,image:[],ice:[],fixed:false))
-                    }
-                }
-                if !demo {
-                    Menu("拍摄区域 · " + (board.area == nil ? "自动" : iceMap.zone.title)) {
-                        Button("自动识别") { commit { $0.area = nil } }
-                        Divider()
-                        ForEach([IceZone.left,.center,.right,.full],id:\.self) { zone in
-                            Button("指定为" + zone.title) { commit { $0.area = zone } }
-                        }
-                    }.disabled(registered != nil || plan != nil)
-                    Button("重新识别其他球员") { refresh += 1 }.disabled(analysisProgress != nil)
-                }
-            }
-            Section("显示") {
-                Picker("视角",selection:$region) {
-                    ForEach(RinkRegion.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-                }
-                Picker("路线",selection:$routes) {
-                    ForEach(RinkRoutes.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-                }
-                if coaching { Toggle("显示建议路线",isOn:$routeComparison) }
-                if !suggestions.isEmpty { Toggle("显示 AI 建议箭头",isOn:$showArrows) }
-            }
-            Section("记录") {
-                if coaching { Button("战术提问…") { askQuestion() }.disabled(draft != nil) }
-                if !suggestions.isEmpty {
-                    Menu("AI 建议 · \(suggestions.count)") {
-                        ForEach(suggestions) { item in Button(rinkTime(item.time)+" · "+item.label) { reveal(item) } }
-                    }
-                }
-                Button("问答记录 · \(store.clip?.notes.count ?? 0)") { showingNotes = true }
-                    .disabled(store.clip?.notes.isEmpty != false)
-            }
-        } label: {
-            Label("更多",systemImage:"ellipsis.circle")
-        }
-        .fixedSize()
     }
 
     private var notesSheet: some View {
@@ -433,26 +501,6 @@ struct RinkView: View {
         }.font(.system(size:12)).lineLimit(1)
     }
 
-    private var calibrationToolbar: some View {
-        HStack(spacing: 12) {
-            Text("已配对 \(draft?.ice.count ?? 0) / 4").monospacedDigit()
-            Toggle("固定机位，连续投影",isOn:Binding(get:{draft?.fixed ?? false},set:{draft?.fixed = $0}))
-            Spacer()
-            Button("撤回一点") {
-                if draft?.needsVideo == true { _ = draft?.ice.popLast() }
-                else { _ = draft?.video.popLast() }
-            }.disabled(draft?.video.isEmpty != false)
-            Button("取消") { draft = nil }
-            Button("应用校准") {
-                if let draft, draft.complete, draft.registration.transform != nil {
-                    register(draft.registration)
-                    self.draft = nil
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(draft?.complete != true || draft?.registration.transform == nil)
-        }.lineLimit(1)
-    }
 
     private func boardPanel(comparison: Bool) -> some View {
         let play = comparison ? live : work
@@ -484,6 +532,19 @@ struct RinkView: View {
                             if draft?.needsVideo == false { draft?.ice.append(p) }
                        },advice:currentAdvice?.onIce(iceMap),lastKnown:lostFocus,stage:stage)
                 .padding(.horizontal,5)
+                .overlay(alignment:.bottom) {
+                    if !comparison, attack != .unknown, region == .full {
+                        HStack {
+                            Text(attack == .right ? "◀ 本方球门" : "◀ 对方球门")
+                            Spacer()
+                            Text("我方进攻 " + (attack == .right ? "→" : "←")).fontWeight(.semibold)
+                            Spacer()
+                            Text(attack == .right ? "对方球门 ▶" : "本方球门 ▶")
+                        }
+                        .font(.caption).foregroundStyle(.secondary).padding(.horizontal,18).padding(.bottom,2)
+                        .allowsHitTesting(false)
+                    }
+                }
                 .overlay(alignment:stage.map(StageCard.corner) ?? .topTrailing) {
                     if coaching, !comparison, let stage {
                         StageCard(stage:stage,verdict:report.decision(stage),
@@ -721,7 +782,13 @@ struct RinkView: View {
 
     private func prepareStages() async {
         guard coaching else { return }
-        let scene = recorded, projection = timeline, prefs = board.review
+        var saved = board.review
+        if (saved?.direction ?? .unknown) == .unknown, defaultAttack != .unknown {
+            var value = saved ?? ReviewSettings()
+            value.direction = defaultAttack
+            saved = value
+        }
+        let scene = recorded, projection = timeline, prefs = saved
         let first = start, last = end, tag = number, isDemo = demo
         let result = await Task.detached(priority:.userInitiated) {
             StageReport.prepare(play:scene,start:first,end:last,number:tag,
@@ -790,7 +857,10 @@ struct RinkView: View {
                        message:reviewCall != nil ? "正在对比各段站位和滑行路线…" : responseMessage,
                        replaying:player.playing,
                        playAll:$playAll,
-                       onChange:{ prefs in player.pause(); board.review = prefs },
+                       onChange:{ prefs in
+                           player.pause()
+                           board.review = prefs
+                       },
                        onSelect:selectStage,
                        onStep:stepStage,
                        onReview:{ player.pause(); responseMessage = ""; reviewCall = UUID() },

@@ -4,15 +4,15 @@ import UniformTypeIdentifiers
 
 enum SectionID: String, CaseIterable, Identifiable {
     case library = "资料库", growth = "成长档案", source = "原片与识别"
-    case review = "核验与剪辑", track = "轨迹修正", rink = "实况白板", simulate = "战术推演", coach = "AI 分段复盘", technique = "技术分析"
+    case review = "核验与观察", track = "轨迹修正", rink = "实况白板", simulate = "战术推演", coach = "AI 分段复盘", technique = "技术分析"
     var id: Self { self }
     /// Top-level entries. Every clip page is reached through “片段复盘”.
     static let sidebarItems: [SectionID] = [.library, .growth, .source, .review]
     static let tactics: [SectionID] = [.rink, .simulate, .coach]
     var isClipPage: Bool { ![.library, .growth, .source].contains(self) }
     var isTactics: Bool { SectionID.tactics.contains(self) }
-    var sidebar: SectionID { isClipPage ? .review : self }
-    var sidebarTitle: String { self == .review ? "片段复盘" : rawValue }
+    var sidebar: SectionID { self }
+    var sidebarTitle: String { rawValue }
     var title: String { isClipPage ? "片段复盘 · " + rawValue : rawValue }
     var icon: String {
         switch self {
@@ -65,6 +65,9 @@ struct MovieSource: Codable, Identifiable {
     var candidateFrames: [[PlayerBox]]? = nil
     var preferredInterval: Double { duration <= 60 ? 0.25 : 1.0 }
     var strokes: [VideoStroke] = []
+    /// Our attack direction in this recording. Teams change ends between
+    /// periods, so it belongs to the recording, and every clip in it uses it.
+    var attack: AttackDirection? = nil
     static func load(_ url: URL, label: String) async throws -> Self {
         let asset = AVURLAsset(url: url)
         let length = try await asset.load(.duration).seconds

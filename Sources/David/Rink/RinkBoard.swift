@@ -3,6 +3,30 @@ import SwiftUI
 
 // Video and rink coordinates each run from (0,0) at top left to (1,1) at bottom right.
 // A four-point registration takes precedence over automatic landmark estimates.
+/// IIHF rink, 60 m × 30 m, in board coordinates: x runs along the length
+/// from the left end (0) to the right end (1), y across from the top boards
+/// (0) to the bottom boards (1). Every drawing, projection and route uses
+/// these values so that the board, the video estimate and the advice agree.
+enum RinkGeometry {
+    static let lengthMetres = 60.0
+    static let widthMetres = 30.0
+    /// Board width divided by height.
+    static let aspect: CGFloat = 2.0
+    static let goalLine: CGFloat = 4.0 / 60
+    static let blueLine: CGFloat = 22.86 / 60
+    static let cornerRadius: CGFloat = 8.5 / 30
+    static let endSpotX: CGFloat = (4.0 + 6.0) / 60
+    static let neutralSpotX: CGFloat = (22.86 + 1.5) / 60
+    static let spotY: CGFloat = 0.5 - 7.0 / 30
+    static let circleRadius: CGFloat = 4.5 / 30
+    static let creaseRadius: CGFloat = 1.8 / 30
+    static let netWidth: CGFloat = 1.83 / 30
+    static let netDepth: CGFloat = 1.1 / 30
+    static func metres(_ dx: CGFloat, _ dy: CGFloat) -> Double {
+        hypot(Double(dx) * lengthMetres, Double(dy) * widthMetres)
+    }
+}
+
 struct RinkRegistration: Codable, Equatable, Identifiable {
     var id = UUID()
     var time: Double
@@ -218,9 +242,10 @@ struct RinkBoard: Codable, Equatable {
     // including the four rectangular corners, cannot be skate observations.
     static func onSurface(_ p: CGPoint) -> Bool {
         guard (0...1).contains(p.x), (0...1).contains(p.y) else { return false }
-        let dx = max(0,0.28 - min(p.x,1-p.x) * 2.2)
-        let dy = max(0,0.28 - min(p.y,1-p.y))
-        return hypot(dx,dy) <= 0.280001
+        let r = RinkGeometry.cornerRadius
+        let dx = max(0,r - min(p.x,1-p.x) * RinkGeometry.aspect)
+        let dy = max(0,r - min(p.y,1-p.y))
+        return hypot(dx,dy) <= r + 0.000001
     }
 
     func registration(at t: Double) -> RinkRegistration? {

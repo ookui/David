@@ -11,18 +11,18 @@ struct IceProjectionTests {
     @Test func leftEndNeverSpansTheOppositeGoal() throws {
         let map = IceMap(sample:left,depth:depth)
         let goal = try #require(map.project(CGPoint(x:0.30,y:0.58)))
-        #expect(abs(goal.x-0.06)<0.0001 && abs(goal.y-0.50)<0.0001)
+        #expect(abs(goal.x-RinkGeometry.goalLine)<0.0001 && abs(goal.y-0.50)<0.0001)
         let skates = [(0.585,0.627),(0.706,0.545),(0.289,0.592),(0.334,0.577),
                       (0.907,0.691),(0.180,0.603),(0.476,0.634),(0.422,0.616)]
         for (x,y) in skates {
             let p = CGPoint(x:x,y:y)
             let q = try #require(map.project(p))
-            #expect(q.x < 0.32)
+            #expect(q.x < RinkGeometry.blueLine)
             let recovered = try #require(map.image(q))
             #expect(hypot(recovered.x-x,recovered.y-y)<1e-6)
         }
         let blue = try #require(map.project(CGPoint(x:1.275-0.47*0.8,y:0.8)))
-        #expect(abs(blue.x-0.32)<1e-7)
+        #expect(abs(blue.x-RinkGeometry.blueLine)<1e-7)
         #expect(map.image(CGPoint(x:0.90,y:0.5)) == nil)
     }
 
@@ -54,7 +54,7 @@ struct IceProjectionTests {
         let wide = try #require(IceMap(sample:nil).project(CGPoint(x:0.99,y:0.5)))
         #expect(wide.x < 0.8)
         let corrected = try #require(IceMap(sample:left,override:.right).project(CGPoint(x:0.12,y:0.5)))
-        #expect(corrected.x > 0.68)
+        #expect(corrected.x > 1-RinkGeometry.blueLine)
     }
 
     @Test func manualLandmarksTakePriorityAndOldImageAdviceStaysInSync() throws {

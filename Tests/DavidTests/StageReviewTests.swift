@@ -80,16 +80,17 @@ struct StageReviewTests {
     }
 
     @Test func noEarlyEntryAndNoStraightLineThroughAPlayer() throws {
-        let hero = skater(.focus, ticks: 14) { _ in CGPoint(x: 0.645, y: 0.50) }
-        let rival = skater(.opponent, ticks: 14) { i in CGPoint(x: 0.67, y: 0.39 + 0.015 * Double(i)) }
+        let line = 1 - RinkGeometry.blueLine
+        let hero = skater(.focus, ticks: 14) { _ in CGPoint(x: line - 0.025, y: 0.50) }
+        let rival = skater(.opponent, ticks: 14) { i in CGPoint(x: line - 0.005, y: 0.39 + 0.015 * Double(i)) }
         let stage = try #require(StageReview.analyze(play: RinkPlay(tokens: [hero, rival]),
             start: 0, end: 1.4, possession: .home, direction: .right).first)
         #expect(!stage.options.isEmpty)
         for path in stage.candidates {
             for (i, point) in path.enumerated() {
-                #expect(point.x <= 0.68)
+                #expect(point.x <= line)
                 let other = try #require(rival.samples[i].point)
-                #expect(hypot(2.2 * (point.x - other.x), point.y - other.y) >= 0.032 - 1e-6)
+                #expect(hypot(RinkGeometry.aspect * (point.x - other.x), point.y - other.y) >= 0.032 - 1e-6)
             }
         }
     }
@@ -101,8 +102,8 @@ struct StageReviewTests {
                                                         start: 0, end: 1.5).first)
             #expect(!stage.suggested.isEmpty)
             for path in stage.candidates {
-                for p in path where abs(p.y - 0.5) <= 0.042 {
-                    #expect(min(p.x, 1 - p.x) < 0.06 - 0.04 / 2.2)
+                for p in path where abs(p.y - 0.5) <= RinkGeometry.netWidth / 2 {
+                    #expect(min(p.x, 1 - p.x) < RinkGeometry.goalLine - RinkGeometry.netDepth / RinkGeometry.aspect)
                 }
             }
         }

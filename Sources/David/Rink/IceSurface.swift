@@ -95,8 +95,8 @@ struct IceLayout {
         } else {
             projection = nil
         }
-        let h = max(1, min((size.width - 22)/(2.2 * region.fraction), size.height - 22))
-        let w = 2.2 * h
+        let h = max(1, min((size.width - 22)/(RinkGeometry.aspect * region.fraction), size.height - 22))
+        let w = RinkGeometry.aspect * h
         let left = (size.width - w * region.fraction) / 2
         let top = (size.height - h) / 2
         width = w
@@ -104,7 +104,7 @@ struct IceLayout {
         frame = CGRect(x: left, y: top, width: w * region.fraction, height: h)
         origin = CGPoint(x: left - region.offset * w, y: top)
         rink = CGRect(origin: origin, size: CGSize(width: w, height: h))
-        contour = Path(roundedRect: rink, cornerRadius: h * 0.28)
+        contour = Path(roundedRect: rink, cornerRadius: h * RinkGeometry.cornerRadius)
     }
 
     func rinkPoint(_ p: CGPoint) -> CGPoint {
@@ -127,12 +127,13 @@ struct IceLayout {
     }
 
     static var landmarks: [CGPoint] {
-        var all = [CGPoint(x: 0.5, y: 0.5)]
-        for x in [0.32, 0.50, 0.68] {
+        let g = RinkGeometry.self
+        var all = [CGPoint(x: 0.5, y: 0.5), CGPoint(x: g.goalLine, y: 0.5), CGPoint(x: 1 - g.goalLine, y: 0.5)]
+        for x in [g.blueLine, 0.50, 1 - g.blueLine] {
             for y in [0.0,1.0] { all.append(CGPoint(x: x, y: y)) }
         }
-        for x in [0.16, 0.35, 0.65, 0.84] {
-            for y in [0.25, 0.75] { all.append(CGPoint(x: x, y: y)) }
+        for x in [g.endSpotX, g.neutralSpotX, 1 - g.neutralSpotX, 1 - g.endSpotX] {
+            for y in [g.spotY, 1 - g.spotY] { all.append(CGPoint(x: x, y: y)) }
         }
         return all
     }
@@ -155,8 +156,9 @@ struct IceLayout {
         context.stroke(contour, with:.color(Color(red:0.57, green:0.71, blue:0.80)),lineWidth: 6)
         context.fill(contour,with:.linearGradient(Gradient(colors:[Color(red:0.99,green:1,blue:1), Color(red:0.89,green:0.95,blue:0.99)]),startPoint:at(0,0),endPoint:at(1,1)))
         context.clip(to: contour)
-        for x in [0.06,0.32,0.50,0.68,0.94] {
-            let wide = x == 0.32 || x == 0.68
+        let g = RinkGeometry.self
+        for x in [g.goalLine,g.blueLine,0.50,1-g.blueLine,1-g.goalLine] {
+            let wide = x == g.blueLine || x == 1-g.blueLine
             var line = Path()
             line.move(to: at(x,0)); line.addLine(to: at(x,1))
             context.stroke(line,with:.color((wide ? blue : red).opacity(0.56)),lineWidth:wide || x == 0.5 ? max(2,height*0.014) : 1)
@@ -164,14 +166,14 @@ struct IceLayout {
         var centerLine = Path()
         centerLine.move(to: at(0.5,0)); centerLine.addLine(to: at(0.5,1))
         context.stroke(centerLine,with:.color(.white.opacity(0.77)),style:StrokeStyle(lineWidth:1.2,dash:[3,3]))
-        context.stroke(circle(at(0.5,0.5),height*0.17),with:.color(blue.opacity(0.60)),lineWidth:1.3)
+        context.stroke(circle(at(0.5,0.5),height*g.circleRadius),with:.color(blue.opacity(0.60)),lineWidth:1.3)
         context.fill(circle(at(0.5,0.5),3.3),with:.color(blue))
-        for x in [0.16,0.35,0.65,0.84] {
-            for y in [0.25,0.75] {
+        for x in [g.endSpotX,g.neutralSpotX,1-g.neutralSpotX,1-g.endSpotX] {
+            for y in [g.spotY,1-g.spotY] {
                 let c = at(x,y)
                 context.fill(circle(c,max(2,height*0.011)),with:.color(red))
                 if x < 0.3 || x > 0.7 {
-                    context.stroke(circle(c,height*0.166),with:.color(red.opacity(0.56)),lineWidth:1.1)
+                    context.stroke(circle(c,height*g.circleRadius),with:.color(red.opacity(0.56)),lineWidth:1.1)
                     for dx in [-0.04,0.04] {
                         for dy in [-0.055,0.055] {
                             var mark = Path()
@@ -184,17 +186,18 @@ struct IceLayout {
                 }
             }
         }
-        for x in [0.06,0.94] {
+        for x in [g.goalLine,1-g.goalLine] {
             let point = at(x,0.5)
             let side: CGFloat = x < 0.5 ? 1 : -1
             var crease = Path()
-            crease.move(to: CGPoint(x:point.x, y:point.y-height*0.075))
-            crease.addQuadCurve(to: CGPoint(x:point.x, y:point.y+height*0.075),
-                                control:CGPoint(x:point.x+side*height*0.135, y:point.y))
+            crease.move(to: CGPoint(x:point.x, y:point.y-height*g.creaseRadius))
+            crease.addQuadCurve(to: CGPoint(x:point.x, y:point.y+height*g.creaseRadius),
+                                control:CGPoint(x:point.x+side*height*g.creaseRadius*2, y:point.y))
             crease.closeSubpath()
             context.fill(crease, with:.color(blue.opacity(0.22)))
             context.stroke(crease, with:.color(red.opacity(0.65)), lineWidth:1)
-            let net = CGRect(x:point.x-(x < 0.5 ? height*0.04 : 0), y:point.y-height*0.042,width:height*0.04,height:height*0.084)
+            let net = CGRect(x:point.x-(x < 0.5 ? height*g.netDepth : 0), y:point.y-height*g.netWidth/2,
+                             width:height*g.netDepth,height:height*g.netWidth)
             context.stroke(Path(roundedRect:net,cornerRadius:2),with:.color(red),lineWidth:1.6)
         }
     }

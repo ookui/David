@@ -89,32 +89,46 @@ struct IceMap: Codable, Equatable {
         let far = min(middle-0.045, edge(at:0.5) ?? (middle-span*0.52))
         let input: [CGFloat] = [0,max(middle*0.12,far),middle,
                                 min(1-(1-middle)*0.12,middle+span*0.59),1]
-        let ice: [CGFloat] = [0.075,0.15,0.5,0.83,0.925]
+        // The foot of the far boards is the far edge of the ice. Above it are
+        // the stands, which have no ice position.
+        let ice: [CGFloat] = [0.005,0.025,0.5,0.83,0.95]
         return inverse ? transfer(value,from:ice,to:input) : transfer(value,from:input,to:ice)
     }
 
     private func horizontal(_ p: CGFloat, videoY: CGFloat, iceY: CGFloat, inverse: Bool) -> CGFloat? {
         // Keep positions inside the rounded boards even in a corner.
-        let dy = max(0,0.28-min(iceY,1-iceY))
-        let margin = 0.012 + (0.28 - sqrt(max(0,0.28*0.28-dy*dy))) / 2.2
+        let r = RinkGeometry.cornerRadius
+        let dy = max(0,r-min(iceY,1-iceY))
+        let margin = 0.012 + (r - sqrt(max(0,r*r-dy*dy))) / RinkGeometry.aspect
         let flip = zone == .right
         func oriented(_ x: CGFloat) -> CGFloat { flip ? 1-x : x }
         var input: [CGFloat] = [0,1], ice: [CGFloat]
         switch zone {
         case .left, .right:
-            let rawGoal = goal.map { oriented($0.x) } ?? 0.19
+            // In an oblique camera the goal line is slanted like the blue line.
+            // Evaluate both at the skater's own depth, so a player near the
+            // camera beside the goal is not put behind the goal line.
+            let g = RinkGeometry.self
+            let rawGoal: CGFloat
+            if let goal, let blue {
+                rawGoal = oriented(goal.x + CGFloat(blue.slope) * (videoY - goal.y))
+            } else {
+                rawGoal = goal.map { oriented($0.x) } ?? 0.19
+            }
             let net = min(0.78,max(0.045,rawGoal))
             let line = blue.map { oriented(CGFloat($0.x(at:Double(videoY)))) } ?? 1
             let boundary = max(net + 0.12, min(1.8,line))
-            let slope = 0.26 / (boundary-net)
+            // Near the curved corner boards the goal line starts further in.
+            let goalLine = max(g.goalLine, margin + 0.004)
+            let slope = (g.blueLine - goalLine) / (boundary-net)
             input = [0,net]
-            ice = [margin,0.06]
+            ice = [margin,goalLine]
             if boundary < 0.9999 {
                 input.append(boundary)
-                ice.append(0.32)
+                ice.append(g.blueLine)
             }
             input.append(1)
-            ice.append(min(0.485,0.06+(1-net)*slope))
+            ice.append(min(0.485,goalLine+(1-net)*slope))
         case .full: ice = [margin,1-margin]
         case .center: ice = [0.28,0.72]
         case .unknown: ice = [0.24,0.76]

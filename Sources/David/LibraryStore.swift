@@ -229,6 +229,7 @@ final class LibraryStore: ObservableObject {
         switch section {
         case .library: return true
         case .growth: return !archive.matches.isEmpty
+        case .rink, .simulate, .coach: return current != nil && current?.kind != .practice
         default: return current != nil
         }
     }

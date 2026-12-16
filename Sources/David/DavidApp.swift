@@ -35,7 +35,7 @@ struct DavidApp: App {
             }
             CommandMenu("复盘") {
                 ForEach(Array(SectionID.allCases.enumerated()),id:\.element) { i,s in
-                    Button(s.sidebarTitle == s.rawValue && s.isClipPage ? "片段 · " + s.rawValue : s.sidebarTitle) { store.section = s }
+                    Button(s.isClipPage ? "片段 · " + s.rawValue : s.rawValue) { store.section = s }
                         .keyboardShortcut(KeyEquivalent(Character(String(i+1))),modifiers:.command)
                         .disabled(!store.canOpen(s))
                 }
@@ -66,13 +66,24 @@ struct Workspace: View {
                     }
                     Spacer()
                 }.padding(16)
-                List(selection: Binding<SectionID?>(get:{store.section.sidebar},set:{ s in
-                    // Returning to “片段复盘” keeps the clip tab that was open.
-                    if let s, s != store.section.sidebar { store.section = s }
+                List(selection: Binding<SectionID?>(get:{store.section},set:{ s in
+                    if let s, s != store.section { store.section = s }
                 })) {
                     nav(.library)
                     nav(.growth)
-                    Section(store.current.map { "当前\($0.kind.rawValue)" } ?? "当前录像") { nav(.source); nav(.review) }
+                    Section(store.current.map { "当前\($0.kind.rawValue)" } ?? "当前录像") { nav(.source) }
+                    Section("片段复盘") {
+                        nav(.review)
+                        nav(.track)
+                        if store.current?.kind != .practice {
+                            Label("战术复盘",systemImage:"sportscourt").foregroundStyle(.secondary).padding(.vertical,4)
+                                .selectionDisabled()
+                            nav(.rink,indent:true)
+                            nav(.simulate,indent:true)
+                            nav(.coach,indent:true)
+                        }
+                        nav(.technique)
+                    }
                 }.listStyle(.sidebar)
                 if let g = store.current {
                     Divider()
@@ -145,8 +156,8 @@ struct Workspace: View {
             Button("好") { store.message = nil }
         } message: { Text(store.message ?? "") }
     }
-    func nav(_ s: SectionID) -> some View {
-        Label(s.sidebarTitle,systemImage:s.icon).tag(s).padding(.vertical,4)
+    func nav(_ s: SectionID, indent: Bool = false) -> some View {
+        Label(s.sidebarTitle,systemImage:s.icon).tag(s).padding(.vertical,indent ? 2 : 4).padding(.leading,indent ? 16 : 0)
             .disabled(!store.canOpen(s))
     }
 }
@@ -193,7 +204,6 @@ struct GameWorkspace: View {
             }
         }
     }
-    var tabs: [ClipTab] { game.kind == .practice ? ClipTab.allCases.filter { $0 != .tactics } : ClipTab.allCases }
     /// One header for every clip page: which clip is open, and which view of it.
     func clipHeader(_ c:Highlight,_ movie:MovieSource) -> some View {
         VStack(alignment:.leading,spacing:9) {
@@ -212,19 +222,6 @@ struct GameWorkspace: View {
                 Spacer()
                 Button("查看原片") { store.movieID = movie.id; store.seek = c.keyTime; store.section = .source }
             }
-            HStack(spacing:12) {
-                Picker("页面",selection:Binding<ClipTab>(get:{ ClipTab(store.section) },set:{ tab in
-                    switch tab {
-                    case .verify: store.section = .review
-                    case .track: store.section = .track
-                    case .tactics: store.section = store.lastTactics
-                    case .technique: store.section = .technique
-                    }
-                })) {
-                    ForEach(tabs) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().controlSize(.large).frame(maxWidth:560)
-                Spacer()
-            }
         }.padding(.horizontal,18).padding(.vertical,10)
     }
     @ViewBuilder func detail(_ c:Highlight,_ movie:MovieSource) -> some View {
@@ -242,7 +239,14 @@ struct GameWorkspace: View {
         } else {
             RinkView(url:movie.url,start:c.start,end:c.end,boxes:c.boxes,number:game.number,
                      color:game.color,demo:game.demo,simulation:store.section == .simulate,
-                     coaching:store.section == .coach,decision:c.keyTime,board:link.board) { context,time,tactical in
+                     coaching:store.section == .coach,decision:c.keyTime,
+                     defaultAttack:movie.attack ?? .unknown,
+                     onAttack:{ direction in
+                        store.update(game.id) { g in
+                            if let i = g.movies.firstIndex(where:{ $0.id == c.sourceID }) { g.movies[i].attack = direction }
+                        }
+                     },
+                     board:link.board) { context,time,tactical in
                 store.ask(game,c,time:time,context:context,title:store.section.rawValue,tactical:tactical)
             }
         }

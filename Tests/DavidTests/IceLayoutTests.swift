@@ -12,7 +12,7 @@ struct IceLayoutTests {
         let relative = IceLayout(size, .full, viewport: viewport)
         #expect(actual.rink == relative.rink)
         #expect(actual.frame == relative.frame)
-        #expect(abs(relative.rink.width / relative.rink.height - 2.2) < 1e-8)
+        #expect(abs(relative.rink.width / relative.rink.height - RinkGeometry.aspect) < 1e-8)
         for point in IceLayout.landmarks {
             #expect(relative.rinkPoint(point) == actual.display(point))
         }

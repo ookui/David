@@ -165,7 +165,7 @@ enum StageReview {
 
     // Use isotropic units for bearings, obstacle distances and curve generation.
     private static func offset(_ a: CGPoint, _ b: CGPoint) -> CGPoint {
-        CGPoint(x: 2.2 * (b.x - a.x), y: b.y - a.y)
+        CGPoint(x: RinkGeometry.aspect * (b.x - a.x), y: b.y - a.y)
     }
 
     private static func length(_ v: CGPoint) -> CGFloat { hypot(v.x, v.y) }
@@ -178,19 +178,6 @@ enum StageReview {
         let dx = v.x - u.x, dy = v.y - u.y
         let t = min(1, max(0, -(u.x * dx + u.y * dy) / max(1e-12, dx * dx + dy * dy)))
         return hypot(u.x + t * dx, u.y + t * dy)
-    }
-
-    private static func side(_ p: CGPoint) -> String {
-        if p.x < 0.32 { return "左区" }
-        if p.x > 0.68 { return "右区" }
-        return "中区"
-    }
-
-    private static func bearing(_ a: CGPoint, _ b: CGPoint) -> String {
-        let d = offset(a, b)
-        let x = abs(d.x) > 0.30 * abs(d.y) ? (d.x < 0 ? "左" : "右") : ""
-        let y = abs(d.y) > 0.30 * abs(d.x) ? (d.y < 0 ? "上" : "下") : ""
-        return x + y
     }
 
     private struct Obstacle {
@@ -266,17 +253,81 @@ enum StageReview {
             avoid = edges
         }
 
+        // Positions are named in hockey terms from our team's attack, so they
+        // read the same whatever the camera side: zones by our attack, lanes
+        // as seen by our skater facing the opponent's goal. Without a known
+        // direction the board's own ends and sides are named explicitly.
+        func zone(_ p: CGPoint) -> String {
+            let g = RinkGeometry.self
+            let low = p.x < g.blueLine, high = p.x > 1 - g.blueLine
+            switch direction {
+            case .unknown: return low ? "白板左端区" : (high ? "白板右端区" : "中区")
+            case .right: return low ? "本方防区" : (high ? "进攻区" : "中区")
+            case .left: return high ? "本方防区" : (low ? "进攻区" : "中区")
+            }
+        }
+
+        func lane(_ p: CGPoint) -> String {
+            if abs(p.y - 0.5) < 0.14 { return "中路" }
+            switch direction {
+            case .unknown: return p.y < 0.5 ? "靠白板上侧板墙" : "靠白板下侧板墙"
+            case .right: return p.y < 0.5 ? "左路" : "右路"
+            case .left: return p.y > 0.5 ? "左路" : "右路"
+            }
+        }
+
+        func place(_ p: CGPoint) -> String {
+            let g = RinkGeometry.self
+            if p.x < g.goalLine || p.x > 1 - g.goalLine { return zone(p) + "球门线后" }
+            return zone(p) + lane(p)
+        }
+
+        /// Motion in our attacking frame: forward is toward the opponent's goal.
+        func heading(_ a: CGPoint, _ b: CGPoint) -> String {
+            let d = offset(a, b)
+            let along = abs(d.x) > 0.35 * abs(d.y)
+            let across = abs(d.y) > 0.35 * abs(d.x)
+            let inward = abs(b.y - 0.5) < abs(a.y - 0.5)
+            let forward: String
+            switch direction {
+            case .unknown: forward = d.x < 0 ? "朝白板左端" : "朝白板右端"
+            case .right: forward = d.x > 0 ? "向前" : "回撤"
+            case .left: forward = d.x < 0 ? "向前" : "回撤"
+            }
+            let side = inward ? "中路" : "边路"
+            if along && across { return forward + "偏" + side }
+            if along { return forward }
+            return "向" + side
+        }
+
+        /// Where b lies compared with a, in the same frame.
+        func relative(_ a: CGPoint, _ b: CGPoint) -> String {
+            let d = offset(a, b)
+            var parts: [String] = []
+            if abs(d.x) > 0.02 {
+                switch direction {
+                case .unknown: parts.append(d.x < 0 ? "更靠白板左端" : "更靠白板右端")
+                case .right: parts.append(d.x > 0 ? "更靠前" : "更靠后")
+                case .left: parts.append(d.x < 0 ? "更靠前" : "更靠后")
+                }
+            }
+            if abs(abs(b.y - 0.5) - abs(a.y - 0.5)) > 0.02 {
+                parts.append(abs(b.y - 0.5) < abs(a.y - 0.5) ? "更靠中路" : "更靠边路")
+            }
+            return parts.isEmpty ? "位置相近" : parts.joined(separator: "、")
+        }
+
         func describe(_ actual: [CGPoint]) -> String {
             let final = actual.last!
-            let lane = side(origin)
-            let finish = side(final)
+            let start = place(origin)
+            let finish = place(final)
             let movement: String
             if gap(origin, final) < 0.022 {
-                movement = actual.contains { gap(origin, $0) > 0.055 } ? "滑出后回到起点附近" : "起点和终点相近"
-            } else if lane != finish {
-                movement = "从\(lane)滑到\(finish)"
+                movement = "在\(start)" + (actual.contains { gap(origin, $0) > 0.055 } ? "滑出后回到起点附近" : "，起点和终点相近")
+            } else if zone(origin) != zone(final) || lane(origin) != lane(final) {
+                movement = "从\(start)\(heading(origin, final))滑到\(finish)"
             } else {
-                movement = "在\(lane)向\(bearing(origin, final))滑行"
+                movement = "在\(start)\(heading(origin, final))滑行"
             }
             let near = others.filter { gap(origin, $0) < 0.22 }.count
             if near == 0 { return movement + "。起点附近未标出其他球员。" }
@@ -308,7 +359,7 @@ enum StageReview {
                     for bend in [-0.15, 0.15] {
                         let path = progress.map { t -> CGPoint in
                             let arc = 4 * bend * t * (1 - t)
-                            return CGPoint(x: origin.x + reach * (dx * t - dy * arc) / 2.2,
+                            return CGPoint(x: origin.x + reach * (dx * t - dy * arc) / RinkGeometry.aspect,
                                            y: origin.y + reach * (dy * t + dx * arc))
                         }
                         guard feasiblePath(path) else { continue }
@@ -352,8 +403,9 @@ enum StageReview {
                 x2 = clippedX(high)
             }
             let extent = min(x1, x2)...max(x1, x2)
-            let depth = 0.04 / 2.2
-            return extent.overlaps((0.06 - depth)...0.06) || extent.overlaps(0.94...(0.94 + depth))
+            let g = RinkGeometry.self
+            let depth = g.netDepth / g.aspect
+            return extent.overlaps((g.goalLine - depth)...g.goalLine) || extent.overlaps((1 - g.goalLine)...(1 - g.goalLine + depth))
         }
 
         private func feasiblePath(_ path: [CGPoint]) -> Bool {
@@ -363,8 +415,9 @@ enum StageReview {
                 // Do not send a skater into the attacking zone ahead of an
                 // unconfirmed puck. Our direction is supplied by the coach.
                 if possession == .home {
-                    if direction == .right, origin.x <= 0.68, p.x > 0.68, (puck?.x ?? 0) <= 0.68 { return false }
-                    if direction == .left, origin.x >= 0.32, p.x < 0.32, (puck?.x ?? 1) >= 0.32 { return false }
+                    let far = 1 - RinkGeometry.blueLine, near = RinkGeometry.blueLine
+                    if direction == .right, origin.x <= far, p.x > far, (puck?.x ?? 0) <= far { return false }
+                    if direction == .left, origin.x >= near, p.x < near, (puck?.x ?? 1) >= near { return false }
                 }
                 guard i > 0 else { continue }
                 if crossesNet(path[i - 1], p) { return false }
@@ -378,7 +431,7 @@ enum StageReview {
 
         private var cover: CGPoint? {
             guard possession == .away, direction != .unknown else { return nil }
-            let ownGoal = CGPoint(x: direction == .right ? 0.06 : 0.94, y: 0.5)
+            let ownGoal = CGPoint(x: direction == .right ? RinkGeometry.goalLine : 1 - RinkGeometry.goalLine, y: 0.5)
             guard let danger = puck ?? opponents.first else {
                 return CGPoint(x: direction == .right ? 0.14 : 0.86, y: 0.5)
             }
@@ -396,7 +449,7 @@ enum StageReview {
             let free = others.map { gap(end, $0) }.min() ?? 0.3
             let room = min(0.25, free)
             // Do not reward skating into a corner just because it is empty.
-            let edge = min(end.y, 1 - end.y, end.x * 2.2, (1 - end.x) * 2.2)
+            let edge = min(end.y, 1 - end.y, end.x * RinkGeometry.aspect, (1 - end.x) * RinkGeometry.aspect)
             var value = 0.65 * room + 0.8 * min(0.13, edge) - abs(end.y - 0.5) * 0.09
             if let lead, gap(lead, origin) > 0.009 {
                 let a = offset(lead, origin), b = offset(origin, path[1])
@@ -430,15 +483,15 @@ enum StageReview {
 
         private func explain(_ path: [CGPoint], actual: [CGPoint]) -> RouteOption {
             let dest = path.last!, final = actual.last!
-            let heading = bearing(origin, dest)
+            let heading = self.heading(origin, dest)
             let title: String
             let reason: String
-            if (origin.x < 0.06 || origin.x > 0.94) && abs(origin.y - 0.5) < 0.12 {
-                title = "向\(heading)绕出门后"
+            if (origin.x < RinkGeometry.goalLine || origin.x > 1 - RinkGeometry.goalLine) && abs(origin.y - 0.5) < 0.12 {
+                title = "\(heading)绕出门后"
                 reason = "从球门后方沿弧线绕开球网，出门前先看近侧有没有人封堵。"
             } else if let target = cover, gap(dest, target) < gap(origin, target) {
-                title = "向\(heading)回防"
-                let goal = direction == .right ? "左侧" : "右侧"
+                title = "\(heading)回防"
+                let goal = "本方"
                 if puck != nil {
                     reason = "对方控球，先往冰球与\(goal)球门之间滑，缩小正面射门角度。"
                 } else if !opponents.isEmpty {
@@ -447,59 +500,60 @@ enum StageReview {
                     reason = "对方控球，先朝\(goal)球门前方回收，转头观察哪名对手正在跟进。"
                 }
             } else if possession == .home, direction != .unknown,
-                      (direction == .right ? (0.60...0.68).contains(origin.x) : (0.32...0.40).contains(origin.x)),
-                      (direction == .right ? dest.x <= 0.68 : dest.x >= 0.32) {
-                title = "向\(heading)兜弧等球"
+                      (direction == .right ? ((1 - RinkGeometry.blueLine - 0.08)...(1 - RinkGeometry.blueLine)).contains(origin.x)
+                                           : (RinkGeometry.blueLine...(RinkGeometry.blueLine + 0.08)).contains(origin.x)),
+                      (direction == .right ? dest.x <= 1 - RinkGeometry.blueLine : dest.x >= RinkGeometry.blueLine) {
+                title = "\(heading)兜弧等球"
                 reason = "接近进攻蓝线。若你没有持球，先横向兜弧，等冰球过线后再跟进。"
             } else if possession == .home, let mate = teammates.first, laneOpen(dest, mate) {
-                title = "向\(heading)拉开接应"
+                title = "\(heading)拉开接应"
                 let pass = laneOpen(origin, mate) ? "换一个接球角度" : "绕开起点时挡在传球线上的对手"
                 reason = "若球在队友手中，这条线可以\(pass)。先确认他能看见你，再亮出杆面。"
             } else if possession == .home, direction != .unknown,
                       (direction == .right ? dest.x > origin.x : dest.x < origin.x) {
-                title = "向\(heading)跟进"
+                title = "\(heading)跟进"
                 reason = "我方控球，若你负责前场接应，先看身侧有没有队友，再朝进攻方向跟进。"
             } else if possession == .loose, let puck {
                 let second = teammates.contains { gap($0, puck) < gap(origin, puck) }
-                title = second ? "向\(heading)接应第二点" : "向\(heading)观察争球"
+                title = second ? "\(heading)接应第二点" : "\(heading)观察争球"
                 reason = second ? "有队友离球更近，先与他错开，准备接应他拨出的球。" :
                     "观察争球方向，留出转弯空间，球弹出时再决定是否上前。"
             } else if possession == .away, abs(dest.y - 0.5) < abs(origin.y - 0.5) {
-                title = "向\(heading)收住中路"
+                title = "\(heading)收住中路"
                 reason = "对方控球，先观察中路有没有漏人，确认本方球门的位置再决定跟防方向。"
             } else if possession == .away {
-                title = "向\(heading)调整防守站位"
+                title = "\(heading)调整防守站位"
                 reason = "对方控球。先确认球的位置和自己的防守对象，保持可以转身回追的角度。"
             } else if let rival = opponents.first, gap(origin, rival) < 0.22, gap(dest, rival) > gap(origin, rival) {
-                title = "向\(heading)拉开距离"
+                title = "\(heading)拉开距离"
                 reason = "起点附近标有对手。若需要摆脱盯防，可以先绕开他的站位，再回头看球。"
             } else if let mate = teammates.first, gap(origin, mate) < 0.22, gap(dest, mate) > gap(origin, mate) {
-                title = "向\(heading)错开队友"
+                title = "\(heading)错开队友"
                 reason = "起点与队友较近。若你负责接应，先与他错开，让持球队员多一个选择。"
             } else if abs(dest.y - 0.5) + 0.05 < abs(origin.y - 0.5) {
-                title = "向\(heading)内切观察"
+                title = "\(heading)内切观察"
                 reason = "向中路靠一点，给自己留出两侧转弯的空间。先看内侧有没有来人。"
             } else {
-                title = "向\(heading)滑小弧线"
+                title = "\(heading)滑小弧线"
                 reason = "用小弧线保持滑行，转头找球和身边的对手。看清球权后再决定是否加速。"
             }
 
             let compare: String
             if gap(final, dest) > 0.032 {
-                let delta = bearing(final, dest)
+                let delta = relative(final, dest)
                 if let rival = opponents.first, gap(dest, rival) > gap(final, rival) + 0.06 {
-                    compare = "建议终点在实际终点的\(delta)侧，离对手的起始位置更远。"
+                    compare = "建议终点比实际终点\(delta)，离对手的起始位置更远。"
                 } else if abs(dest.y - 0.5) + 0.05 < abs(final.y - 0.5) {
-                    compare = "建议终点比实际终点偏\(delta)，更靠近中路。"
+                    compare = "建议终点比实际终点\(delta)。"
                 } else if abs(dest.y - 0.5) > abs(final.y - 0.5) + 0.05 {
-                    compare = "建议终点比实际终点偏\(delta)，更靠近边路。"
+                    compare = "建议终点比实际终点\(delta)。"
                 } else {
-                    compare = "建议终点在实际终点的\(delta)侧。对照这一刻的站位，看看哪边更容易转身。"
+                    compare = "建议终点比实际终点\(delta)。对照这一刻的站位，看看哪边更容易转身。"
                 }
             } else {
                 let middle = path.count / 2
                 if gap(path[middle], actual[middle]) > 0.032 {
-                    compare = "两条线终点相近，建议路线在中段更偏\(bearing(actual[middle], path[middle]))。"
+                    compare = "两条线终点相近，建议路线在中段\(relative(actual[middle], path[middle]))。"
                 } else {
                     compare = "两条线的中点和终点都很接近，可重点回看转身前的观察时机。"
                 }

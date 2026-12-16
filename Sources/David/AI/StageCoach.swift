@@ -20,7 +20,7 @@ enum StageCoach {
                        possessions: [Int: RinkPossession] = [:]) -> String {
         var parts = ["""
         你是青少年冰球教练。逐段为目标球员选一条值得练习的滑行路线，并说明与实际滑行相比，哪一步可以调整，或者哪一步值得保留。
-        冰场坐标用宽、高的百分比，左上为原点，向右、向下为正。蓝线横坐标约为 32 和 68，球门中心约在 (6,50) 和 (94,50)。\(context)
+        冰场按 60×30 米标准冰场换算，坐标用长、宽的百分比，白板左上为原点，向右、向下为正。球门线横坐标 \(pct(RinkGeometry.goalLine)) 和 \(pct(1 - RinkGeometry.goalLine))，蓝线 \(pct(RinkGeometry.blueLine)) 和 \(pct(1 - RinkGeometry.blueLine))，球门中心 (\(pct(RinkGeometry.goalLine)),50) 和 (\(pct(1 - RinkGeometry.goalLine)),50)。\(orientation(direction))\(context)
         我方进攻方向为\(direction.rawValue)。每段标注了该段开始时的场上状态：进攻、防守、守转攻（刚抢回球）、攻转守（刚丢球）或争抢，并给出该状态下的重点。选路必须服从这个重点：转换阶段最先完成的是前几步的方向，而不是理想站位。即使我方控球，也不能断定目标球员本人持球。坐标和阵营来自录像估计或手动标注。待确认球员和裁判只算占据空间，裁判不参与攻防。看不到冰球时不可猜测持球人，场外区域和被遮挡的队员均未知。不要估计米数、速度或成功率。
         逐段独立判断。只用该段开始时已知的站位和此前的运动方向来选路，注意接应角度、对手封堵、队友间距和身后空当。方向或球权不明时给出条件式建议。候选路线均为假设，序号不代表优先级。不要虚构传球、射门或进球。
         该段实际轨迹仅用于事后对照，不得用后续站位或结果倒推球员当时应该知道什么。箭头表示时间先后，起点站位中若有箭头，代表近半秒内的移动。
@@ -54,6 +54,22 @@ enum StageCoach {
         用简短中文回答。reason 指出起点附近一处能观察到的空间或压力，并联系本段场上状态。target 在 40 字内说明站到建议终点后能做到什么，例如给持球队友一条传球线、封住射门角度。comparison 指明实际怎么滑、建议从哪里改变、什么时候适用和会放弃什么。若实际更好，明确说明保留哪一步。cue 在 24 字内，告诉孩子先看哪里、再往哪滑，避免空泛鼓励。
         """)
         return parts.joined(separator: "\n\n")
+    }
+
+    private static func pct(_ v: CGFloat) -> String {
+        String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), Double(v) * 100)
+    }
+
+    /// One frame of reference for every position word in the answer.
+    static func orientation(_ direction: AttackDirection) -> String {
+        switch direction {
+        case .right:
+            return "我方向白板右端进攻：右端球门是对方球门，左端是本方球门。描述位置一律用冰球术语：进攻区、中区、本方防区；左路、右路按我方球员面向对方球门时的左右（即白板上侧为左路、下侧为右路）；向前指朝对方球门，回撤指朝本方球门。不要用“左上、右下”之类的白板方位。"
+        case .left:
+            return "我方向白板左端进攻：左端球门是对方球门，右端是本方球门。描述位置一律用冰球术语：进攻区、中区、本方防区；左路、右路按我方球员面向对方球门时的左右（即白板下侧为左路、上侧为右路）；向前指朝对方球门，回撤指朝本方球门。不要用“左上、右下”之类的白板方位。"
+        case .unknown:
+            return "我方进攻方向未确认。描述位置时只说“白板左端 / 右端”和“白板上侧 / 下侧板墙”，不要猜哪边是本方球门，也不要使用左路、右路、向前、回撤。"
+        }
     }
 
     private static func point(_ p: CGPoint) -> String {

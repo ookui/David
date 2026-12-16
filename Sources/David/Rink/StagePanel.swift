@@ -25,88 +25,85 @@ struct StagePanel: View {
     private var states: [Int: RinkPossession] { report.settings.effective() }
 
     var body: some View {
-        VStack(alignment:.leading,spacing:7) {
-            HStack(spacing:7) {
-                Text("分段").fontWeight(.semibold)
-                ForEach(report.stages) { candidate in
-                    let state = states[candidate.id] ?? .unknown
-                    Button {
-                        onSelect(candidate,false)
-                    } label: {
-                        HStack(spacing:4) {
-                            Circle().fill(state.tint).frame(width:7,height:7)
-                            Text("\(candidate.id)").fontWeight(.bold)
+        VStack(alignment:.leading,spacing:10) {
+            Text("分段").font(.headline)
+            if report.stages.isEmpty {
+                Text(message.isEmpty ? "未找到连续滑行的片段。请在“轨迹修正”中框选目标并追踪。" : message)
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            } else {
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:44),spacing:6)],alignment:.leading,spacing:6) {
+                    ForEach(report.stages) { candidate in
+                        let state = states[candidate.id] ?? .unknown
+                        Button {
+                            onSelect(candidate,false)
+                        } label: {
+                            HStack(spacing:4) {
+                                Circle().fill(state.tint).frame(width:7,height:7)
+                                Text("\(candidate.id)").fontWeight(.bold)
+                            }
+                            .frame(maxWidth:.infinity).padding(.vertical,5)
+                            .foregroundStyle(candidate.id == stage?.id ? Color.white : Color.primary)
+                            .background(candidate.id == stage?.id ? Color.rinkAccent : Color.secondary.opacity(0.11),
+                                        in:RoundedRectangle(cornerRadius:6))
                         }
-                        .foregroundStyle(candidate.id == stage?.id ? Color.white : Color.primary)
-                        .padding(.horizontal,8).padding(.vertical,4)
-                        .background(candidate.id == stage?.id ? Color.rinkAccent : Color.secondary.opacity(0.11),
-                                    in:RoundedRectangle(cornerRadius:5))
+                        .buttonStyle(.plain)
+                        .help(String(format:"%.1f–%.1f 秒 · ",candidate.start,candidate.end) + state.rawValue + " · " + candidate.title)
                     }
-                    .buttonStyle(.plain)
-                    .help(String(format:"%.1f–%.1f 秒 · ",candidate.start,candidate.end) + state.rawValue + " · " + candidate.title)
                 }
-                Divider().frame(height:18)
-                Button { onStep(-1) } label: { Image(systemName:"backward.end.fill") }
-                    .help("上一段").disabled(report.stages.first.map { $0.id == stage?.id || time < $0.start } ?? true)
-                Button {
-                    if let stage { onSelect(stage,true) } else { onStep(1) }
-                } label: {
-                    Label(replaying ? "暂停" : "播放本段",systemImage:replaying ? "pause.fill" : "play.fill")
-                }.help("从本段起点播放，到段尾自动暂停")
-                Button { onStep(1) } label: { Label("下一段",systemImage:"forward.end.fill") }
-                    .disabled(report.stages.last.map { $0.id == stage?.id || time > $0.end } ?? true)
-                    .help("跳到下一段并播放，到段尾暂停")
-                Toggle("连续播放全程",isOn:$playAll).toggleStyle(.checkbox)
-                    .help("打开后从头到尾连续播放，不在段尾暂停；说明卡随播放切换。")
-                Spacer(minLength:0)
-                if busy {
-                    ProgressView().controlSize(.small)
-                    Button("取消分析",action:onCancel)
-                } else {
-                    Button(verdicts == 0 ? "AI 分析各段" : "重新分析",systemImage:"sparkles") { confirm = true }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(preparing || possible == 0)
+                HStack(spacing:6) {
+                    Button { onStep(-1) } label: { Image(systemName:"backward.end.fill") }
+                        .help("上一段").disabled(report.stages.first.map { $0.id == stage?.id || time < $0.start } ?? true)
+                    Button {
+                        if let stage { onSelect(stage,true) } else { onStep(1) }
+                    } label: {
+                        Label(replaying ? "暂停" : "播放本段",systemImage:replaying ? "pause.fill" : "play.fill")
+                            .frame(maxWidth:.infinity)
+                    }.help("从本段起点播放，到段尾自动暂停")
+                    Button { onStep(1) } label: { Image(systemName:"forward.end.fill") }
+                        .disabled(report.stages.last.map { $0.id == stage?.id || time > $0.end } ?? true)
+                        .help("下一段：播放到段尾暂停")
                 }
-            }.lineLimit(1)
-            HStack(spacing:10) {
-                Picker("我方进攻",selection:Binding(get:{report.settings.direction},set:{ direction in
-                    var value = report.settings
-                    value.direction = direction
-                    value.response = nil
-                    onChange(value)
-                })) {
-                    ForEach(AttackDirection.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-                }.frame(width:170)
+                Toggle("连续播放全程，不在段尾暂停",isOn:$playAll).toggleStyle(.checkbox)
                 if let stage {
-                    Picker("第 \(stage.id) 段状态",selection:Binding(get:{ states[stage.id] ?? .unknown },set:{ state in
+                    Divider()
+                    Text("第 \(stage.id) 段开始时的场上状态").font(.headline)
+                    Picker("场上状态",selection:Binding(get:{ states[stage.id] ?? .unknown },set:{ state in
                         var value = report.settings
                         value.possessions[stage.id] = state
                         value.response = nil
                         onChange(value)
                     })) {
-                        ForEach(RinkPossession.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-                    }.frame(width:200)
-                    if report.settings.inherited(stage.id) {
-                        Text("沿用上一段").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Text((states[stage.id] ?? .unknown).priority).foregroundStyle(.secondary)
+                        ForEach(RinkPossession.allCases,id:\.self) { Text($0.detail).tag($0) }
+                    }.labelsHidden()
+                    Text((report.settings.inherited(stage.id) ? "沿用上一段。" : "") + (states[stage.id] ?? .unknown).priority)
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
-                Spacer(minLength:0)
-            }.disabled(busy || preparing).lineLimit(1)
-            if !message.isEmpty {
-                Text(message).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
-            } else if report.stages.isEmpty {
-                Text("未找到连续滑行的片段。请在“轨迹修正”中框选目标并追踪。").foregroundStyle(.secondary)
+                Divider()
+                if busy {
+                    HStack { ProgressView().controlSize(.small); Text("正在分析…"); Spacer(); Button("取消",action:onCancel) }
+                } else {
+                    Button { confirm = true } label: {
+                        Label(verdicts == 0 ? "AI 分析各段" : "重新分析",systemImage:"sparkles").frame(maxWidth:.infinity)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(preparing || possible == 0 || report.settings.direction == .unknown)
+                    if report.settings.direction == .unknown {
+                        Text("先在上面选定我方进攻方向，再让 AI 分析。").font(.caption).foregroundStyle(.orange)
+                    }
+                }
+                if !message.isEmpty {
+                    Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
             }
         }
-        .font(.callout).frame(maxWidth:.infinity,alignment:.leading)
-        .padding(.horizontal,12).padding(.vertical,9)
-        .background(.quaternary.opacity(0.55),in:RoundedRectangle(cornerRadius:10))
+        .font(.callout)
+        .disabled(preparing && report.stages.isEmpty)
         .alert("用 \(ai.provider.rawValue) 复盘 \(possible) 个阶段？",isPresented:$confirm) {
             Button("取消",role:.cancel) {}
             Button("分析各段",action:onReview)
         } message: {
-            Text("将发送匿名站位、路线、各段场上状态和进攻方向。录像、球员姓名和号码留在本机。AI 会为各段选路，说明目标点的好处和与实际滑行的差别。状态不清楚时可保留未确认。")
+            Text("将发送匿名站位、路线、各段场上状态和进攻方向。录像、球员姓名和号码留在本机。AI 会为各段选路，说明目标点的好处和与实际滑行的差别。")
         }
     }
 }
