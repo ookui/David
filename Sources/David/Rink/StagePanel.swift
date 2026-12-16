@@ -96,7 +96,10 @@ struct StageList: View {
         } else {
             row("到目标点的好处",stage.reason,Color(red:0.78,green:0.52,blue:0))
         }
-        row("和实际相比",verdict?.comparison ?? stage.comparison,.secondary)
+        RouteContrast(text: stage.comparison, hasSuggestion: !stage.suggested.isEmpty)
+        if let verdict, !verdict.comparison.isEmpty {
+            row("AI 对两条路线的看法",verdict.comparison,.secondary)
+        }
     }
 
     private func row(_ title: String, _ text: String, _ color: Color) -> some View {
@@ -135,5 +138,49 @@ struct StageStrip: View {
             }
         }
         .frame(height:16)
+    }
+}
+
+/// Own route and suggested route side by side, keyed to the line styles on
+/// the video and the board: solid green is what he did, dashed gold the plan.
+struct RouteContrast: View {
+    let text: String
+    let hasSuggestion: Bool
+    var body: some View {
+        let lines = text.split(separator: "\n").map(String.init)
+        VStack(alignment:.leading,spacing:6) {
+            Text("自己的路线 vs 推荐路线").font(.caption.bold())
+            ForEach(Array(lines.enumerated()),id:\.offset) { _, line in
+                if line.hasPrefix("实际：") {
+                    item(String(line.dropFirst(3)), label:"自己", color:StageDrawing.actualColor, dashed:false)
+                } else if line.hasPrefix("建议：") {
+                    item(String(line.dropFirst(3)), label:"推荐", color:StageDrawing.suggestedColor, dashed:true)
+                } else if line.hasPrefix("差别：") {
+                    item(String(line.dropFirst(3)), label:"差别", color:.primary, dashed:nil)
+                } else {
+                    Text(line).fixedSize(horizontal:false,vertical:true)
+                }
+            }
+            if !hasSuggestion {
+                Text("这一段没有找到可行的推荐路线，只显示实际路线。").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(8)
+        .background(Color.secondary.opacity(0.08),in:RoundedRectangle(cornerRadius:7))
+    }
+
+    private func item(_ text: String, label: String, color: Color, dashed: Bool?) -> some View {
+        HStack(alignment:.firstTextBaseline,spacing:6) {
+            VStack(spacing:2) {
+                Text(label).font(.caption2.bold()).foregroundStyle(dashed == nil ? Color.secondary : color)
+                if let dashed {
+                    Path { p in p.move(to:CGPoint(x:0,y:2)); p.addLine(to:CGPoint(x:26,y:2)) }
+                        .stroke(color,style:StrokeStyle(lineWidth:3,lineCap:.round,dash:dashed ? [4,3] : []))
+                        .frame(width:26,height:4)
+                }
+            }
+            .frame(width:30)
+            Text(text).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+        }
     }
 }

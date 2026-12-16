@@ -183,15 +183,13 @@ final class VideoCutInstruction: NSObject, AVVideoCompositionInstructionProtocol
     }
 
     private static func drawBadge(number: String) throws -> CIImage {
-        guard let c = CGContext(data: nil, width: 224, height: 160, bitsPerComponent: 8, bytesPerRow: 0,
+        // The tag floats above the helmet; a separate leader line points down.
+        guard let c = CGContext(data: nil, width: 224, height: 128, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { throw VideoExportError.render }
         c.setShadow(offset: CGSize(width: 0, height: -3), blur: 6, color: CGColor(gray: 0, alpha: 0.7))
         c.setFillColor(red: 0.345, green: 0.906, blue: 0.937, alpha: 1)
-        c.addPath(CGPath(roundedRect: CGRect(x: 10, y: 44, width: 204, height: 108), cornerWidth: 54, cornerHeight: 54, transform: nil))
-        c.move(to: CGPoint(x: 84, y: 47))
-        c.addLine(to: CGPoint(x: 112, y: 9))
-        c.addLine(to: CGPoint(x: 140, y: 47))
+        c.addPath(CGPath(roundedRect: CGRect(x: 10, y: 12, width: 204, height: 108), cornerWidth: 54, cornerHeight: 54, transform: nil))
         c.fillPath()
         c.setShadow(offset: .zero, blur: 0, color: nil)
         let text = String(number.prefix(3))
@@ -200,7 +198,7 @@ final class VideoCutInstruction: NSObject, AVVideoCompositionInstructionProtocol
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 0.04, green: 0.106, blue: 0.145, alpha: 1)
         ]))
         let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-        c.textPosition = CGPoint(x: 112 - bounds.midX, y: 98 - bounds.midY)
+        c.textPosition = CGPoint(x: 112 - bounds.midX, y: 66 - bounds.midY)
         CTLineDraw(line, c)
         guard let image = c.makeImage() else { throw VideoExportError.render }
         return CIImage(cgImage: image)
@@ -268,17 +266,47 @@ extension VideoCutInstruction {
                 frame = ring.layer.cropped(to: centered.extent).composited(over: frame)
             }
             guard let badge = self.badge else { return frame.cropped(to: bounds) }
-            let factor = max(20, min(bounds.width, bounds.height) * 0.052) / badge.extent.height
+            let factor = max(16, min(bounds.width, bounds.height) * 0.044) / badge.extent.height
             let scaled = badge.transformed(by: CGAffineTransform(scaleX: factor, y: factor))
-            let x = centered.extent.minX + rect.midX * centered.extent.width - scaled.extent.midX
-            let y = centered.extent.maxY - rect.minY * centered.extent.height
-            let left: CGFloat = min(max(CGFloat.zero, x), bounds.width - scaled.extent.width)
-            let bottom: CGFloat = min(max(CGFloat.zero, y), bounds.height - scaled.extent.height)
-            let offset = CGAffineTransform(translationX: left, y: bottom)
-            let label = scaled.transformed(by: offset)
+            let place = Self.tagPlacement(head: CGPoint(x: centered.extent.minX + rect.midX * centered.extent.width,
+                                                        y: centered.extent.maxY - rect.minY * centered.extent.height),
+                                          player: rect.height * centered.extent.height,
+                                          tag: scaled.extent.size, bounds: bounds)
+            if let line = place.line {
+                let cyan = CIColor(red: 0.345, green: 0.906, blue: 0.937)
+                let width = max(1.5, scaled.extent.height * 0.07)
+                let shade = CIImage(color: CIColor(red: 0.04, green: 0.1, blue: 0.14, alpha: 0.75))
+                    .cropped(to: CGRect(x: line.x - width, y: line.lowerBound, width: 2 * width, height: line.upperBound - line.lowerBound))
+                let stroke = CIImage(color: cyan)
+                    .cropped(to: CGRect(x: line.x - width / 2, y: line.lowerBound, width: width, height: line.upperBound - line.lowerBound))
+                let dot = CIImage(color: cyan).cropped(to: CGRect(x: line.x - 1.6 * width, y: line.lowerBound - 1.6 * width,
+                                                                  width: 3.2 * width, height: 3.2 * width))
+                    .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 0.6])
+                frame = dot.composited(over: stroke.composited(over: shade.composited(over: frame)))
+            }
+            let label = scaled.transformed(by: CGAffineTransform(translationX: place.origin.x, y: place.origin.y))
             frame = label.composited(over: frame)
         }
         return frame.cropped(to: bounds)
+    }
+
+    struct TagPlacement {
+        let origin: CGPoint
+        /// Vertical leader line at x, from the helmet up to the tag.
+        let line: (x: CGFloat, lowerBound: CGFloat, upperBound: CGFloat)?
+    }
+
+    /// Bottom-left coordinates. Lift the tag about one player height above the
+    /// helmet so it covers the air above the play, not the skaters next to him.
+    static func tagPlacement(head: CGPoint, player: CGFloat, tag: CGSize, bounds: CGRect) -> TagPlacement {
+        let lift = max(tag.height * 1.1, min(player * 0.9, tag.height * 2.6))
+        let gap = max(2, tag.height * 0.12)
+        let left = min(max(bounds.minX, head.x - tag.width / 2), bounds.maxX - tag.width)
+        let bottom = min(max(bounds.minY, head.y + gap + lift), bounds.maxY - tag.height)
+        let start = head.y + gap, end = bottom
+        let line = end - start > tag.height * 0.35
+            ? (x: head.x, lowerBound: start, upperBound: end + tag.height * 0.2) : nil
+        return TagPlacement(origin: CGPoint(x: left, y: bottom), line: line)
     }
 
     // Process every frame, including frames with no player marker. If Vision

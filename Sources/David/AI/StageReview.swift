@@ -91,12 +91,16 @@ enum StageReview {
 
     // A missed observation, hidden player or calibration change is a hard cut.
     // Favor the longest continuous intervals when many small fragments remain.
+    static let minimumStage = 1.0
+
     private static func phases(_ samples: [RinkSample], within range: ClosedRange<Double>) -> [Run] {
         var runs: [Run] = []
         var frames: [Frame] = []
         var previous: RinkSample?
         func finish() {
-            if frames.count > 1, frames.last!.time - frames[0].time >= 0.45 {
+            // A fragment under a second, bounded by tracking gaps, is too short to
+            // show a route or teach a decision. Leave it out of the stages.
+            if frames.count > 1, frames.last!.time - frames[0].time >= minimumStage {
                 runs.append(Run(frames: frames))
             }
             frames = []
@@ -127,7 +131,7 @@ enum StageReview {
         let duration = runs.reduce(0.0) { $0 + $1.duration }
         let target = max(duration >= 2 ? 2 : 1, Int(ceil(min(18, duration) / 3.3)))
         while runs.count < target {
-            let viable = runs.indices.filter { runs[$0].duration >= 1.6 && runs[$0].frames.count >= 3 }
+            let viable = runs.indices.filter { runs[$0].duration >= 2 * minimumStage && runs[$0].frames.count >= 3 }
             guard let i = viable.max(by: { runs[$0].duration < runs[$1].duration }) else { break }
             let run = runs[i]
             let f = run.frames
@@ -135,7 +139,7 @@ enum StageReview {
             let lead = f[..<split].last { f[split].time - $0.time >= 0.35 }?.point ?? f[0].point
             let a = Run(frames: Array(f[...split]), leadIn: run.leadIn)
             let b = Run(frames: Array(f[split...]), leadIn: lead)
-            guard min(a.duration, b.duration) >= 0.45 else { break }
+            guard min(a.duration, b.duration) >= minimumStage else { break }
             runs.replaceSubrange(i...i, with: [a, b])
         }
         return runs
@@ -481,6 +485,73 @@ enum StageReview {
             return value
         }
 
+        /// Distance along a polyline, in metres on the standard rink.
+        private func metres(_ path: [CGPoint]) -> Double {
+            zip(path, path.dropFirst()).reduce(0) { $0 + RinkGeometry.metres($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
+        }
+
+        private func m(_ value: Double) -> String {
+            value < 1 ? "不到 1 米" : "约 \(Int(value.rounded())) 米"
+        }
+
+        /// Where b lies compared with a, with each component in metres.
+        func shift(_ a: CGPoint, _ b: CGPoint) -> String {
+            let along = Double(b.x - a.x) * RinkGeometry.lengthMetres
+            let wide = (Double(abs(b.y - 0.5)) - Double(abs(a.y - 0.5))) * RinkGeometry.widthMetres
+            var parts: [String] = []
+            if abs(along) >= 1 {
+                switch direction {
+                case .unknown: parts.append((along < 0 ? "往白板左端 " : "往白板右端 ") + m(abs(along)))
+                case .right: parts.append((along > 0 ? "往前 " : "往后 ") + m(abs(along)))
+                case .left: parts.append((along < 0 ? "往前 " : "往后 ") + m(abs(along)))
+                }
+            }
+            if abs(wide) >= 1 { parts.append((wide < 0 ? "往中路 " : "往边路 ") + m(abs(wide))) }
+            return parts.isEmpty ? "基本在同一位置" : parts.joined(separator: "、")
+        }
+
+        /// Three fixed lines: what was done, what is suggested, and what the
+        /// difference changes on the ice. Every figure comes from the board.
+        func contrast(_ path: [CGPoint], actual: [CGPoint]) -> String {
+            let dest = path.last!, final = actual.last!
+            let ownMove = gap(origin, final) < 0.022 ? "在\(place(origin))附近来回，基本没有离开起点"
+                : "从\(place(origin))\(heading(origin, final))滑到\(place(final))，全程\(m(metres(actual)))"
+            let advice = gap(origin, dest) < 0.022 ? "留在起点附近观察"
+                : "从同一起点\(heading(origin, dest))滑到\(place(dest))，全程\(m(metres(path)))"
+            var lines = ["实际：" + ownMove + "。", "建议：" + advice + "。"]
+            if gap(final, dest) > 0.032 {
+                var effect: [String] = []
+                if let rival = opponents.min(by: { gap(final, $0) < gap(final, $1) }) {
+                    let before = RinkGeometry.metres(rival.x - final.x, rival.y - final.y)
+                    let after = RinkGeometry.metres(rival.x - dest.x, rival.y - dest.y)
+                    if abs(after - before) >= 1 {
+                        effect.append("离最近对手的起始位置由\(m(before))变为\(m(after))")
+                    }
+                }
+                if let mate = teammates.min(by: { gap(final, $0) < gap(final, $1) }) {
+                    let was = laneOpen(final, mate), now = laneOpen(dest, mate)
+                    if was != now { effect.append(now ? "与最近队友之间的传球线从被挡变为畅通" : "与最近队友之间的传球线会被挡住，这是代价") }
+                }
+                if let target = cover {
+                    let before = RinkGeometry.metres(target.x - final.x, target.y - final.y)
+                    let after = RinkGeometry.metres(target.x - dest.x, target.y - dest.y)
+                    if abs(after - before) >= 1 {
+                        effect.append("离需要封堵的位置由\(m(before))变为\(m(after))")
+                    }
+                }
+                let tail = effect.isEmpty ? "终点周围的站位差别不大，重点看两条线的方向。" : effect.joined(separator: "；") + "。"
+                lines.append("差别：建议终点比实际终点" + shift(final, dest) + "；" + tail)
+            } else {
+                let middle = min(path.count, actual.count) / 2
+                if path.indices.contains(middle), actual.indices.contains(middle), gap(path[middle], actual[middle]) > 0.032 {
+                    lines.append("差别：两条线终点相近，建议路线在中段" + shift(actual[middle], path[middle]) + "，先绕开起点附近的球员再到同一位置。")
+                } else {
+                    lines.append("差别：两条线几乎重合，实际路线可以保留，重点回看转身前有没有抬头观察。")
+                }
+            }
+            return lines.joined(separator: "\n")
+        }
+
         private func explain(_ path: [CGPoint], actual: [CGPoint]) -> RouteOption {
             let dest = path.last!, final = actual.last!
             let heading = self.heading(origin, dest)
@@ -538,26 +609,7 @@ enum StageReview {
                 reason = "用小弧线保持滑行，转头找球和身边的对手。看清球权后再决定是否加速。"
             }
 
-            let compare: String
-            if gap(final, dest) > 0.032 {
-                let delta = relative(final, dest)
-                if let rival = opponents.first, gap(dest, rival) > gap(final, rival) + 0.06 {
-                    compare = "建议终点比实际终点\(delta)，离对手的起始位置更远。"
-                } else if abs(dest.y - 0.5) + 0.05 < abs(final.y - 0.5) {
-                    compare = "建议终点比实际终点\(delta)。"
-                } else if abs(dest.y - 0.5) > abs(final.y - 0.5) + 0.05 {
-                    compare = "建议终点比实际终点\(delta)。"
-                } else {
-                    compare = "建议终点比实际终点\(delta)。对照这一刻的站位，看看哪边更容易转身。"
-                }
-            } else {
-                let middle = path.count / 2
-                if gap(path[middle], actual[middle]) > 0.032 {
-                    compare = "两条线终点相近，建议路线在中段\(relative(actual[middle], path[middle]))。"
-                } else {
-                    compare = "两条线的中点和终点都很接近，可重点回看转身前的观察时机。"
-                }
-            }
+            let compare = contrast(path, actual: actual)
             let lead = phase == .lost ? "刚丢球，前三步先回位。" : (phase == .gained ? "刚抢回球，先给持球队友出口。" : "")
             return RouteOption(path: path, title: title, reason: lead + reason, comparison: compare)
         }

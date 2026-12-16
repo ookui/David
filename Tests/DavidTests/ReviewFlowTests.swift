@@ -157,14 +157,14 @@ struct RinkGeometryTests {
     @Test func positionsAreNamedFromOurAttack() {
         let hero = RinkToken(role: .focus)
         var token = hero
-        for i in 0..<10 {
-            token.insert(RinkSample(time: Double(i) * 0.1, point: CGPoint(x: 0.2 + 0.02 * Double(i), y: 0.3), knownNumber: true))
+        for i in 0..<13 {
+            token.insert(RinkSample(time: Double(i) * 0.1, point: CGPoint(x: 0.2 + 0.014 * Double(i), y: 0.3), knownNumber: true))
         }
-        let right = StageReview.analyze(play: RinkPlay(tokens: [token]), start: 0, end: 1, direction: .right).first
+        let right = StageReview.analyze(play: RinkPlay(tokens: [token]), start: 0, end: 1.2, direction: .right).first
         #expect(right?.observation.hasPrefix("在本方防区左路向前") == true)
-        let left = StageReview.analyze(play: RinkPlay(tokens: [token]), start: 0, end: 1, direction: .left).first
+        let left = StageReview.analyze(play: RinkPlay(tokens: [token]), start: 0, end: 1.2, direction: .left).first
         #expect(left?.observation.hasPrefix("在进攻区右路回撤") == true)
-        let unknown = StageReview.analyze(play: RinkPlay(tokens: [token]), start: 0, end: 1).first
+        let unknown = StageReview.analyze(play: RinkPlay(tokens: [token]), start: 0, end: 1.2).first
         #expect(unknown?.observation.contains("白板左端区") == true)
         #expect(unknown?.observation.contains("左路") == false)
     }
@@ -190,5 +190,73 @@ struct SeedSnapTests {
         let centred = CGRect(x: 0.45, y: 0.47, width: 0.025, height: 0.11)
         let edge = CGRect(x: 0.405, y: 0.41, width: 0.025, height: 0.11)
         #expect(ShiftDetector.bestPerson(for: drawn, tap: false, among: [edge, centred]) == centred)
+    }
+}
+
+@Suite("跟踪校正、号码牌与路线对比")
+struct TrackingCorrectionTests {
+    @Test func onlyAnUnambiguousDetectionCorrectsTheTracker() {
+        let tracked = CGRect(x: 0.40, y: 0.50, width: 0.02, height: 0.08)
+        let person = CGRect(x: 0.402, y: 0.505, width: 0.022, height: 0.09)
+        #expect(ShiftDetector.match(tracked, among: [person]) == person)
+        // Two players overlapping the box: crossing, keep the tracker.
+        let other = CGRect(x: 0.405, y: 0.50, width: 0.022, height: 0.088)
+        #expect(ShiftDetector.match(tracked, among: [person, other]) == nil)
+        // A skater far away or of a different size is not a match.
+        #expect(ShiftDetector.match(tracked, among: [CGRect(x: 0.5, y: 0.5, width: 0.02, height: 0.08)]) == nil)
+        #expect(ShiftDetector.match(tracked, among: [CGRect(x: 0.39, y: 0.42, width: 0.05, height: 0.2)]) == nil)
+    }
+
+    @Test func smoothingRemovesJitterButKeepsConfirmedBoxesAndBreaks() {
+        var boxes = (0..<12).map { i -> PlayerBox in
+            let jitter = i % 2 == 0 ? 0.004 : -0.004
+            let h = i % 3 == 0 ? 0.07 : 0.09
+            return PlayerBox(time: Double(i) / 12, rect: CGRect(x: 0.3 + Double(i) * 0.003 + jitter, y: 0.6 - h, width: h / 4, height: h), confidence: 0.8)
+        }
+        boxes[8].breakBefore = true
+        let smoothed = ShiftDetector.smooth(boxes, fixed: [boxes[4].time])
+        #expect(smoothed[4] == boxes[4])
+        #expect(smoothed[8].breakBefore == true)
+        let raw = (1..<7).map { abs(boxes[$0].rect.midX - boxes[$0-1].rect.midX - 0.003) }.reduce(0, +)
+        let calm = (1..<7).map { abs(smoothed[$0].rect.midX - smoothed[$0-1].rect.midX - 0.003) }.reduce(0, +)
+        #expect(calm < raw * 0.6)
+        #expect(Set(smoothed[1...3].map { ($0.rect.height * 1000).rounded() }).count == 1)
+    }
+
+    @Test func numberTagFloatsAboveTheHelmetWithALeaderLine() {
+        let bounds = CGRect(x: 0, y: 0, width: 1280, height: 720)
+        let tag = CGSize(width: 44, height: 32)
+        let high = VideoCutInstruction.tagPlacement(head: CGPoint(x: 600, y: 400), player: 70, tag: tag, bounds: bounds)
+        #expect(high.origin.y >= 400 + 32)
+        let line = try? #require(high.line)
+        #expect(line?.x == 600 && line!.lowerBound > 400 && line!.upperBound > high.origin.y)
+        // At the top of the frame the tag stays inside and drops the line.
+        let top = VideoCutInstruction.tagPlacement(head: CGPoint(x: 1270, y: 712), player: 70, tag: tag, bounds: bounds)
+        #expect(top.origin.y + tag.height <= 720 && top.origin.x + tag.width <= 1280)
+        #expect(top.line == nil)
+    }
+
+    @Test func comparisonListsOwnRouteSuggestedRouteAndDifference() throws {
+        var hero = RinkToken(role: .focus)
+        hero.samples = (0...40).map { RinkSample(time: Double($0) / 10, point: CGPoint(x: 0.42 + Double($0) * 0.003, y: 0.62), detected: true) }
+        var rival = RinkToken(role: .opponent)
+        rival.samples = (0...40).map { RinkSample(time: Double($0) / 10, point: CGPoint(x: 0.47, y: 0.58), detected: true) }
+        let stages = StageReview.analyze(play: RinkPlay(tokens: [rival, hero]), start: 0, end: 4, direction: .right)
+        let stage = try #require(stages.first)
+        let lines = stage.comparison.split(separator: "\n").map(String.init)
+        #expect(lines.count == 3)
+        #expect(lines[0].hasPrefix("实际：") && lines[0].contains("米"))
+        #expect(lines[1].hasPrefix("建议：") && lines[2].hasPrefix("差别："))
+        #expect(!stage.comparison.contains("白板左端") && !stage.comparison.contains("白板右端"))
+    }
+
+    @Test func fragmentsShorterThanASecondAreNotStages() {
+        var hero = RinkToken(role: .focus)
+        hero.samples = (0...60).map { RinkSample(time: Double($0) / 10, point: CGPoint(x: 0.3 + Double($0) * 0.002, y: 0.6), detected: true) }
+        hero.samples[25].breakBefore = true
+        hero.samples[32].breakBefore = true
+        let stages = StageReview.analyze(play: RinkPlay(tokens: [hero]), start: 0, end: 6)
+        #expect(stages.allSatisfy { $0.end - $0.start >= StageReview.minimumStage })
+        #expect(!stages.contains { $0.start >= 2.5 && $0.end <= 3.2 })
     }
 }

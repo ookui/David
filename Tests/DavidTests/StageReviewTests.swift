@@ -58,8 +58,9 @@ struct StageReviewTests {
         for i in 50...80 { hero.samples[i].registration = id }
         hero.samples.removeSubrange(65...70)
         let stages = StageReview.analyze(play: RinkPlay(tokens: [hero]), start: 0, end: 8)
-        #expect(stages.map(\.start) == [0, 1.5, 3.2, 5, 7.1])
-        #expect(stages.map(\.end) == [1.4, 3, 4.9, 6.4, 8])
+        // 7.1–8.0 lasts 0.9 s, shorter than a stage.
+        #expect(stages.map(\.start) == [0, 1.5, 3.2, 5])
+        #expect(stages.map(\.end) == [1.4, 3, 4.9, 6.4])
         #expect(stages.allSatisfy { !$0.times.contains(3.1) })
         #expect(StageReview.analyze(play: RinkPlay(), start: 0, end: 8).isEmpty)
         #expect(StageReview.analyze(play: RinkPlay(tokens: [hero]), start: 6.4, end: 7.1).isEmpty)

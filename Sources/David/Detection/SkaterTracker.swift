@@ -12,11 +12,14 @@ struct SkaterTracker {
     private var reference: [RGB] = []
     private var recent: [RGB] = []
     private(set) var lost = false
+    /// Body size in the current frame; detections correct it over time.
+    private var body: CGSize
 
     init(seed: PlayerBox, color: JerseyColor = .any) {
         self.seed = seed
         last = seed
         self.color = color
+        body = seed.rect.size
     }
 
     private struct RGB {
@@ -156,8 +159,8 @@ struct SkaterTracker {
         let k = Self.scaleFactors[scale]
         let cx = predicted.midX + Double(dx)*predicted.width/24
         let cy = predicted.midY + Double(dy)*predicted.height/48
-        let h = min(seed.rect.height*1.55, max(seed.rect.height*0.70, predicted.height*k))
-        let w = seed.rect.width * h/seed.rect.height
+        let h = min(body.height*1.35, max(body.height*0.78, predicted.height*k))
+        let w = body.width * h/body.height
         let rect = CGRect(x: cx-w/2, y: cy-h/2, width: w, height: h)
         // Reject competing matches a substantial distance apart. While
         // occluded, keep the last trusted template and predict for a short
@@ -178,5 +181,51 @@ struct SkaterTracker {
             observation.rect.size.height = min(1 - rect.minY, h * (1 + skateOffset(frame, center: center)))
         }
         return observation
+    }
+
+    /// Move the current estimate toward a matched person detection and adopt
+    /// its size gradually. The appearance templates stay as they are.
+    mutating func correct(to person: CGRect) -> CGRect {
+        let r = last.rect
+        let h = r.height + 0.5 * (person.height - r.height)
+        let w = r.width + 0.5 * (person.width - r.width)
+        let foot = CGPoint(x: r.midX + 0.7 * (person.midX - r.midX), y: r.maxY + 0.7 * (person.maxY - r.maxY))
+        let rect = CGRect(x: foot.x - w / 2, y: foot.y - h, width: w, height: h)
+        body = CGSize(width: body.width + 0.35 * (w - body.width), height: body.height + 0.35 * (h - body.height))
+        last.rect = rect
+        return rect
+    }
+
+    /// How closely a candidate box matches the appearance captured at the
+    /// selection, using the fixed template only. Lower is closer; nil means
+    /// the jersey colour does not fit or the frame cannot be sampled.
+    func appearance(_ image: CGImage, at rect: CGRect) -> Double? {
+        guard !reference.isEmpty, let frame = pixels(image, around: rect) else { return nil }
+        let mask = Self.scales[1]
+        var best = Double.infinity, bestOffset = 48*72 + 36
+        for dy in stride(from: -4, through: 4, by: 2) {
+            for dx in stride(from: -4, through: 4, by: 2) {
+                let offset = (48+dy)*72 + 36+dx
+                var total = 0
+                for i in mask.indices { total += Self.grid[i].weight * frame[offset + mask[i]].difference(reference[i]) }
+                let score = Double(total) / Double(Self.weights)
+                if score < best { best = score; bestOffset = offset }
+            }
+        }
+        let patch = mask.map { frame[bestOffset + $0] }
+        guard jerseyFraction(patch) >= min(0.075, jerseyFraction(reference)*0.45) else { return nil }
+        return best
+    }
+
+    /// Continue after an occlusion from a re-identified box. The original
+    /// template is kept so the identity cannot drift to whoever was nearby.
+    mutating func resume(at box: PlayerBox, in image: CGImage) {
+        last = box
+        velocity = .zero
+        body = box.rect.size
+        lost = false
+        if let frame = pixels(image, around: box.rect) {
+            recent = Self.scales[1].map { frame[48*72 + 36 + $0] }
+        }
     }
 }

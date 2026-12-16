@@ -139,7 +139,7 @@ enum StageDrawing {
             layer.stroke(dot,with:.color(.white),lineWidth:1.4)
         }
         // Mark where the suggestion ends so its explanation has a place on the board.
-        if !protectSkates, proposed != nil, let last = stage.suggested.last, let q = project(last) {
+        if proposed != nil, let last = stage.suggested.last, let q = project(last) {
             let r = 9*scale
             layer.stroke(Path(ellipseIn:CGRect(x:q.x-r,y:q.y-r,width:2*r,height:2*r)),
                          with:.color(suggestedColor),style:StrokeStyle(lineWidth:2*scale,dash:[3*scale,2.5*scale]))

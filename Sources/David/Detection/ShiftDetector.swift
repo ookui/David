@@ -66,23 +66,10 @@ extension ShiftDetector {
         return ordered
     }
 
-    /// Reduce single-frame skate-line jitter without smoothing over a stop,
-    /// an occlusion, a new body crop or a player selected by the reviewer.
+    /// Reduce skate-line and size jitter without smoothing across an
+    /// occlusion, a new body crop or a player selected by the reviewer.
     private static func refinedPositions(anchors: [PlayerBox], extra: [PlayerBox]) -> [PlayerBox] {
-        let fixed = Set(anchors.map(\.time))
-        let frames = continuousRuns(anchors + extra)
-        guard frames.count > 2 else { return frames }
-        var result = frames
-        for i in 1..<(frames.count - 1) {
-            let a = frames[i-1], b = frames[i], c = frames[i+1]
-            guard !fixed.contains(b.time), b.breakBefore != true, c.breakBefore != true,
-                  [a,b,c].allSatisfy({ $0.upperBodyOnly != true && $0.rect.maxY < 0.999 }),
-                  abs(a.rect.maxY - b.rect.maxY) < b.rect.height * 0.22,
-                  abs(c.rect.maxY - b.rect.maxY) < b.rect.height * 0.22 else { continue }
-            let median = [a.rect.maxY, b.rect.maxY, c.rect.maxY].sorted()[1]
-            result[i].rect.size.height = median - b.rect.minY
-        }
-        return result
+        smooth(continuousRuns(anchors + extra), fixed: Set(anchors.map(\.time)))
     }
 
     /// Use the same appearance and motion checks for manual and automatic tracks.
@@ -135,16 +122,43 @@ extension ShiftDetector {
         anchor.rect = rect
         var tracker = SkaterTracker(seed: anchor, color: color)
         var boxes: [PlayerBox] = []
+        var frame = 0
+        var trusted: PlayerBox?
         try await read(movie: movie, from: seed.time, to: target, step: 1.0 / 12,
                        resolution: 1280, progress: progress) { image, time in
             if boxes.isEmpty && abs(time - seed.time) > 0.12 { throw ShiftDetectionError.noFrames }
-            if let box = tracker.process(image, at: time),
-               (min(target, seed.time)...max(target, seed.time)).contains(box.time) {
-                boxes.append(box)
+            frame += 1
+            if tracker.lost {
+                // Lost in a crowd or behind another skater: look for him again
+                // near where he disappeared, for a few seconds at most.
+                guard seed.upperBodyOnly != true, let last = trusted, abs(time - last.time) <= reacquireWindow
+                else { return false }
+                guard frame % 2 == 0 else { return true }
+                if var found = reacquire(tracker, near: last, after: abs(time - last.time), in: image) {
+                    found.time = time
+                    found.breakBefore = true
+                    tracker.resume(at: found, in: image)
+                    boxes.append(found)
+                    trusted = found
+                }
+                return true
             }
-            return !tracker.lost
+            if var box = tracker.process(image, at: time),
+               (min(target, seed.time)...max(target, seed.time)).contains(box.time) {
+                // The patch search drifts in size and slides along the body.
+                // Every other frame, re-anchor it on a detected person when
+                // exactly one plausible person sits where the tracker is.
+                if box.time != seed.time, frame % 2 == 0, seed.upperBodyOnly != true,
+                   let person = match(box.rect, among: people(near: box.rect, in: image)) {
+                    box.rect = tracker.correct(to: person)
+                }
+                boxes.append(box)
+                trusted = box
+            }
+            return true
         }
-        return target < seed.time ? boxes.reversed() : boxes
+        let ordered = target < seed.time ? boxes.reversed() : boxes
+        return smooth(ordered, fixed: [seed.time])
     }
 
     /// Search from both known numbers. When they disagree, discard the
