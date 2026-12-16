@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import Testing
 @testable import David
 
@@ -61,5 +62,70 @@ struct ReviewFlowTests {
         #expect(store.prompt?.moment == saved.moments.first?.id)
         store.ask(try #require(store.current), saved, time: 14.5)
         #expect(store.current?.clips.first?.moments.count == 1)
+    }
+}
+
+@Suite("裁判识别与技术评判")
+struct RefereeAndTechniqueTests {
+    /// A 60×150 person crop: torso filled by `paint`, legs dark.
+    private func person(_ paint: (CGContext, CGRect) -> Void) throws -> CGImage {
+        let w = 60, h = 150
+        let context = try #require(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 4*w,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(red: 0.85, green: 0.88, blue: 0.92, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        // CoreGraphics origin is bottom-left: torso spans 30%–70% of the height from the bottom.
+        let torso = CGRect(x: 10, y: 60, width: 40, height: 62)
+        paint(context, torso)
+        return try #require(context.makeImage())
+    }
+
+    @Test func stripedShirtIsARefereeButPlainJerseysAreNot() throws {
+        let zebra = try person { c, torso in
+            let stripe = torso.width / 8
+            for i in 0..<8 {
+                let shade: CGFloat = i % 2 == 0 ? 0.05 : 0.95
+                c.setFillColor(CGColor(red: shade, green: shade, blue: shade, alpha: 1))
+                c.fill(CGRect(x: torso.minX + CGFloat(i)*stripe, y: torso.minY, width: stripe, height: torso.height))
+            }
+        }
+        #expect(RinkPlayerDetector.Observation.striped(zebra))
+        #expect(RinkPlayerDetector.Observation(zebra, rect: CGRect(x: 0.4, y: 0.3, width: 0.05, height: 0.2), color: .white)?.role == .referee)
+        let white = try person { c, torso in
+            c.setFillColor(CGColor(red: 0.96, green: 0.96, blue: 0.96, alpha: 1)); c.fill(torso)
+            // A dark number in the middle of the shirt.
+            c.setFillColor(CGColor(red: 0.05, green: 0.05, blue: 0.05, alpha: 1))
+            c.fill(CGRect(x: torso.midX - 8, y: torso.minY + 18, width: 6, height: 22))
+            c.fill(CGRect(x: torso.midX + 3, y: torso.minY + 18, width: 6, height: 22))
+        }
+        #expect(!RinkPlayerDetector.Observation.striped(white))
+        let red = try person { c, torso in
+            c.setFillColor(CGColor(red: 0.85, green: 0.1, blue: 0.12, alpha: 1)); c.fill(torso)
+        }
+        #expect(!RinkPlayerDetector.Observation.striped(red))
+    }
+
+    @Test func techniqueVerdictKeepsKnownItemsAndMapsPoints() throws {
+        let reply = """
+        好的：{"summary":"滑行重心偏高","items":[
+          {"item":"滑行姿态","rating":"需要改进","comment":"膝盖弯得不够","checks":[{"n":1,"result":"不对","reason":"腿几乎伸直"},{"n":9,"result":"对"}]},
+          {"item":"飞行技术","rating":"到位","comment":"x"},
+          {"item":"持杆姿态","rating":"基本到位","comment":"杆偶尔离冰","checks":[]}],
+         "priority":"屈膝压低重心","drill":"压低姿势滑行 3 组","check":"看膝盖是否在脚尖上方"}
+        """
+        let result = try TechniqueCoach.parse(reply, model: "测试")
+        #expect(result.items.map(\.item) == ["滑行姿态", "持杆姿态"])
+        let knee = TechniqueFocus.posture.checkpoints[0].id
+        #expect(result.items[0].checks == [knee: .wrong] && result.items[0].reasons[knee] == "腿几乎伸直")
+        #expect(result.weakest?.item == "滑行姿态")
+        var m = Moment(time: 1, topic: .posture)
+        m.assessment = result
+        #expect(m.result(knee) == .wrong && !m.corrected(knee))
+        m.checks[knee] = .good
+        #expect(m.result(knee) == .good && m.corrected(knee))
+        let copy = try JSONDecoder().decode(Moment.self, from: JSONEncoder().encode(m))
+        #expect(copy == m)
+        #expect(throws: LocalError.self) { try TechniqueCoach.parse(#"{"summary":"","items":[],"priority":"","drill":"","check":""}"#, model: "x") }
     }
 }

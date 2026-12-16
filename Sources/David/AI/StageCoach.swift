@@ -21,7 +21,7 @@ enum StageCoach {
         var parts = ["""
         你是青少年冰球教练。逐段为目标球员选一条值得练习的滑行路线，并说明与实际滑行相比，哪一步可以调整，或者哪一步值得保留。
         冰场坐标用宽、高的百分比，左上为原点，向右、向下为正。蓝线横坐标约为 32 和 68，球门中心约在 (6,50) 和 (94,50)。\(context)
-        我方进攻方向为\(direction.rawValue)。每段标注了该段开始时的场上状态：进攻、防守、守转攻（刚抢回球）、攻转守（刚丢球）或争抢，并给出该状态下的重点。选路必须服从这个重点：转换阶段最先完成的是前几步的方向，而不是理想站位。即使我方控球，也不能断定目标球员本人持球。坐标和阵营来自录像估计或手动标注。待确认球员只算占据空间。看不到冰球时不可猜测持球人，场外区域和被遮挡的队员均未知。不要估计米数、速度或成功率。
+        我方进攻方向为\(direction.rawValue)。每段标注了该段开始时的场上状态：进攻、防守、守转攻（刚抢回球）、攻转守（刚丢球）或争抢，并给出该状态下的重点。选路必须服从这个重点：转换阶段最先完成的是前几步的方向，而不是理想站位。即使我方控球，也不能断定目标球员本人持球。坐标和阵营来自录像估计或手动标注。待确认球员和裁判只算占据空间，裁判不参与攻防。看不到冰球时不可猜测持球人，场外区域和被遮挡的队员均未知。不要估计米数、速度或成功率。
         逐段独立判断。只用该段开始时已知的站位和此前的运动方向来选路，注意接应角度、对手封堵、队友间距和身后空当。方向或球权不明时给出条件式建议。候选路线均为假设，序号不代表优先级。不要虚构传球、射门或进球。
         该段实际轨迹仅用于事后对照，不得用后续站位或结果倒推球员当时应该知道什么。箭头表示时间先后，起点站位中若有箭头，代表近半秒内的移动。
         """]
@@ -71,7 +71,7 @@ enum StageCoach {
 
     private static func positions(_ play: RinkPlay, at time: Double) -> String {
         var rows = [String]()
-        for role in [RinkRole.teammate, .opponent, .unknown, .puck] {
+        for role in [RinkRole.teammate, .opponent, .unknown, .referee, .puck] {
             let marks = play.tokens.compactMap { token -> String? in
                 guard token.role == role,
                       let current = token.position(at: time, proposed: false, causal: true),

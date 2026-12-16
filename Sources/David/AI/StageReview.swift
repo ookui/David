@@ -209,6 +209,8 @@ enum StageReview {
         let others: [CGPoint]
         let teammates: [CGPoint]
         let opponents: [CGPoint]
+        /// Officials take up space on the ice but play for neither side.
+        let referees: [CGPoint]
         let puck: CGPoint?
         let avoid: [[Obstacle]]
 
@@ -229,6 +231,7 @@ enum StageReview {
             others = initial.filter { $0.0 != .puck }.map { $0.1 }
             teammates = initial.filter { $0.0 == .teammate }.map { $0.1 }
             opponents = initial.filter { $0.0 == .opponent }.map { $0.1 }
+            referees = initial.filter { $0.0 == .referee }.map { $0.1 }
             puck = initial.first { $0.0 == .puck }?.1
 
             // Rank routes from information at the decision frame. Later tracks
@@ -279,10 +282,12 @@ enum StageReview {
             if near == 0 { return movement + "。起点附近未标出其他球员。" }
             let team = teammates.filter { gap(origin, $0) < 0.22 }.count
             let rival = opponents.filter { gap(origin, $0) < 0.22 }.count
+            let official = referees.filter { gap(origin, $0) < 0.22 }.count
             var labels: [String] = []
             if team > 0 { labels.append("\(team) 名队友") }
             if rival > 0 { labels.append("\(rival) 名对手") }
-            if team + rival < near { labels.append("\(near - team - rival) 人阵营待确认") }
+            if official > 0 { labels.append("\(official) 名裁判") }
+            if team + rival + official < near { labels.append("\(near - team - rival - official) 人阵营待确认") }
             return movement + "。起点附近标出 " + labels.joined(separator: "、") + "。"
         }
 

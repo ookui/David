@@ -120,35 +120,40 @@ struct StageCard: View {
     @RinkState private var open = true
 
     var body: some View {
-        VStack(alignment:.leading,spacing:7) {
-            HStack(spacing:6) {
-                Text("第 \(stage.id) 段").fontWeight(.bold)
-                Text(state.rawValue).font(.caption.bold()).foregroundStyle(.white)
-                    .padding(.horizontal,6).padding(.vertical,2).background(state.tint,in:Capsule())
-                Text(verdict == nil ? "本机推演" : "AI 建议").font(.caption).foregroundStyle(.secondary)
-                Spacer(minLength:0)
-                Button { open.toggle() } label: { Image(systemName:open ? "chevron.up" : "chevron.down") }
-                    .buttonStyle(.plain).help(open ? "收起说明" : "展开说明")
-            }
-            if open {
-                Text(verdict?.cue ?? stage.title).font(.headline).fixedSize(horizontal:false,vertical:true)
-                row("局面",stage.observation,color:StageDrawing.actualColor)
-                if let verdict {
-                    row("为什么这样滑",verdict.reason,color:.primary)
-                    row("到目标点的好处",verdict.target ?? verdict.reason,color:StageDrawing.suggestedColor)
-                } else {
-                    row("到目标点的好处",stage.reason,color:StageDrawing.suggestedColor)
+        // The board stays visible through the card, and clicks reach the board
+        // except on the collapse button.
+        ZStack(alignment:.topTrailing) {
+            VStack(alignment:.leading,spacing:6) {
+                HStack(spacing:6) {
+                    Text("第 \(stage.id) 段").fontWeight(.bold)
+                    Text(state.rawValue).font(.caption.bold()).foregroundStyle(.white)
+                        .padding(.horizontal,6).padding(.vertical,2).background(state.tint.opacity(0.85),in:Capsule())
+                    Text(verdict == nil ? "本机推演" : "AI 建议").font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength:22)
                 }
-                row("和实际相比",verdict?.comparison ?? stage.comparison,color:.secondary)
+                if open {
+                    Text(verdict?.cue ?? stage.title).font(.headline).fixedSize(horizontal:false,vertical:true)
+                    row("局面",stage.observation,color:StageDrawing.actualColor)
+                    if let verdict {
+                        row("为什么这样滑",verdict.reason,color:.primary)
+                        row("到目标点的好处",verdict.target ?? verdict.reason,color:Color(red:0.78,green:0.52,blue:0))
+                    } else {
+                        row("到目标点的好处",stage.reason,color:Color(red:0.78,green:0.52,blue:0))
+                    }
+                    row("和实际相比",verdict?.comparison ?? stage.comparison,color:.secondary)
+                }
             }
+            .allowsHitTesting(false)
+            Button { open.toggle() } label: {
+                Image(systemName:open ? "chevron.up" : "chevron.down").frame(width:20,height:20).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help(open ? "收起说明" : "展开说明")
         }
         .font(.callout)
-        .padding(11)
-        .frame(width:300,alignment:.leading)
-        .background(.regularMaterial,in:RoundedRectangle(cornerRadius:10))
-        .overlay(RoundedRectangle(cornerRadius:10).stroke(state.tint.opacity(0.6),lineWidth:1.5))
-        .shadow(color:.black.opacity(0.18),radius:6,y:2)
-        .textSelection(.enabled)
+        .padding(10)
+        .frame(width:290,alignment:.leading)
+        .background(Color(nsColor:.windowBackgroundColor).opacity(0.55),in:RoundedRectangle(cornerRadius:10))
+        .overlay(RoundedRectangle(cornerRadius:10).stroke(state.tint.opacity(0.45),lineWidth:1))
     }
 
     private func row(_ title: String, _ text: String, color: Color) -> some View {

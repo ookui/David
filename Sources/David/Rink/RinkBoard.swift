@@ -58,7 +58,7 @@ struct RinkTransform {
 }
 
 enum RinkRole: String, CaseIterable, Codable {
-    case focus = "主角", teammate = "队友", opponent = "对手", unknown = "待确认", puck = "冰球"
+    case focus = "主角", teammate = "队友", opponent = "对手", unknown = "待确认", referee = "裁判", puck = "冰球"
 
     var label: String { self == .focus ? "目标球员" : rawValue }
 }

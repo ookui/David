@@ -154,15 +154,23 @@ struct Moment: Codable, Identifiable, Equatable {
     var coachReply = ""
     var conclusion = ""
     var outcome: MomentOutcome? = nil
-    /// Technique checklist results keyed by `TechniqueCheckpoint.id`.
+    /// Corrections made by a person, keyed by `TechniqueCheckpoint.id`.
+    /// They take precedence over the AI assessment's points.
     var checks: [String: CheckResult] = [:]
+    var assessment: TechniqueAssessment? = nil
     var hasContent: Bool {
-        topic != .none || outcome != nil || !checks.isEmpty || ![childChoice, coachQuestion, coachReply, conclusion].allSatisfy { $0.isEmpty }
+        topic != .none || outcome != nil || !checks.isEmpty || assessment != nil ||
+            ![childChoice, coachQuestion, coachReply, conclusion].allSatisfy { $0.isEmpty }
     }
     var checklist: [TechniqueCheckpoint] { topic.technique?.checkpoints ?? [] }
+    /// The point's result: a person's correction, otherwise the AI's judgement.
+    func result(_ id: String) -> CheckResult? {
+        checks[id] ?? assessment?.items.lazy.compactMap { $0.checks[id] }.first
+    }
+    func corrected(_ id: String) -> Bool { checks[id] != nil }
     /// Judged points of the current technique item, as “对 n / 已判断 m”.
     var checkSummary: String? {
-        let judged = checklist.compactMap { checks[$0.id] }.filter { $0 != .unclear }
+        let judged = checklist.compactMap { result($0.id) }.filter { $0 != .unclear }
         guard !judged.isEmpty else { return nil }
         return "对 \(judged.filter { $0 == .good }.count) / \(judged.count) 项"
     }
@@ -171,7 +179,7 @@ enum CheckResult: String, Codable, CaseIterable {
     case good = "对", wrong = "不对", unclear = "看不清"
 }
 extension Moment {
-    private enum Key: String, CodingKey { case id, time, topic, childChoice, coachQuestion, coachReply, conclusion, outcome, checks }
+    private enum Key: String, CodingKey { case id, time, topic, childChoice, coachQuestion, coachReply, conclusion, outcome, checks, assessment }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
         self.init(time: try c.decode(Double.self, forKey: .time))
@@ -183,6 +191,7 @@ extension Moment {
         conclusion = try c.decodeIfPresent(String.self, forKey: .conclusion) ?? ""
         outcome = try c.decodeIfPresent(MomentOutcome.self, forKey: .outcome)
         checks = try c.decodeIfPresent([String: CheckResult].self, forKey: .checks) ?? [:]
+        assessment = try c.decodeIfPresent(TechniqueAssessment.self, forKey: .assessment)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Key.self)
@@ -195,6 +204,7 @@ extension Moment {
         try c.encode(conclusion, forKey: .conclusion)
         try c.encodeIfPresent(outcome, forKey: .outcome)
         try c.encode(checks, forKey: .checks)
+        try c.encodeIfPresent(assessment, forKey: .assessment)
     }
 }
 struct Goal: Codable, Equatable {

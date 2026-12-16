@@ -10,9 +10,16 @@ struct TechniqueView: View {
     @Binding var moments: [Moment]
     @Binding var momentID: UUID?
     var goal: Goal = Goal()
-    var onAnalyze: (String, [Data], Double, UUID?) -> Void
+    /// Keeps a copy of each AI verdict in the clip's question record.
+    var onRecord: (AnalysisNote) -> Void
 
+    @EnvironmentObject private var ai: AIService
     @StateObject private var session = TechniqueSession()
+    @TechniqueState private var assessing = false
+    @TechniqueState private var assessment: Task<Void, Never>?
+    @TechniqueState private var aiError = ""
+    @TechniqueState private var confirmAI = false
+    @TechniqueState private var showPoints = false
     @TechniqueState private var joints = false
     @TechniqueState private var trail = true
     @TechniqueState private var comparisonRevision = 0
@@ -80,16 +87,6 @@ struct TechniqueView: View {
 
     private var tools: some View {
         HStack(spacing: 10) {
-            Picker("检验项目", selection: Binding(get: { record.focus }, set: { value in
-                record.focus = value
-                // Keep the open moment on the same item as the checklist.
-                if let i = active, moments[i].topic.kind != .tactic, let topic = Topic(rawValue: value) { moments[i].topic = topic }
-            })) {
-                ForEach(TechniqueFocus.allCases, id: \.self) { item in
-                    Text(item.rawValue).tag(item.rawValue)
-                }
-            }
-            .labelsHidden().frame(width: 115)
             comparisonMenu
             ExampleMenu(record: $record, pause: { session.pause() }) {
                 // A cloud file may have just been restored at the same path.
@@ -101,18 +98,6 @@ struct TechniqueView: View {
                 .help("叠加所选球员的身体线条，帮助看清动作。不显示角度。")
             Toggle("轨迹", isOn: $trail).toggleStyle(.button)
                 .help("显示与片段复盘一致的最近两秒冰刀轨迹，包含镜头移动。")
-            Button {
-                let id = activeMoment?.id
-                session.prepareAnalysis(focus: focus, checklist: checklistText, notes: record.notes) { text, images, time in
-                    onAnalyze(text, images, time, id)
-                }
-            } label: {
-                if session.preparing { ProgressView().controlSize(.small) }
-                else { Label("AI 技术分析", systemImage: "sparkles") }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(session.primary == nil || session.preparing)
-            .help("取当前时刻前后约两秒的连续画面，让 AI 按清单逐项检验")
         }
     }
 
@@ -210,14 +195,6 @@ struct TechniqueView: View {
         return candidates.min { abs(moments[$0].time - now) < abs(moments[$1].time - now) }
     }
     private var activeMoment: Moment? { active.map { moments[$0] } }
-    private var checklistText: String {
-        focus.checkpoints.enumerated().map { i, point in
-            var line = "\(i + 1). \(point.text)（\(point.look)）"
-            if let judged = activeMoment?.checks[point.id] { line += " · 家长已判断：\(judged.rawValue)" }
-            return line
-        }.joined(separator: "\n")
-    }
-
     private func newMoment() {
         session.pause()
         let topic = Topic(rawValue: focus.rawValue) ?? .posture
@@ -227,16 +204,45 @@ struct TechniqueView: View {
         momentID = moment.id
     }
 
+    private func evaluate() {
+        if active == nil { newMoment() }
+        guard let id = activeMoment?.id else { return }
+        aiError = ""
+        session.prepareFrames { lines, images, time, hasReference in
+            assessing = true
+            let provider = ai.provider
+            let model = provider.rawValue + " · " + ai.modelName
+            assessment = Task {
+                defer { assessing = false }
+                do {
+                    let answer = try await ai.analyze(TechniqueCoach.prompt(frames: lines, reference: hasReference),
+                                                      images: images, using: provider)
+                    try Task.checkCancellation()
+                    let result = try TechniqueCoach.parse(answer, model: model)
+                    guard let i = moments.firstIndex(where: { $0.id == id }) else { return }
+                    moments[i].assessment = result
+                    if moments[i].topic.kind != .tactic, let focus = (result.weakest ?? result.items.first)?.focus,
+                       let topic = Topic(rawValue: focus.rawValue) {
+                        moments[i].topic = topic
+                        record.focus = focus.rawValue
+                    }
+                    if moments[i].conclusion.isEmpty { moments[i].conclusion = result.priority }
+                    onRecord(AnalysisNote(time: time, module: "技术评判", model: model,
+                                          question: "连续画面 \(images.count) 张", reply: result.text, moment: id))
+                } catch {
+                    if !Task.isCancelled { aiError = error.localizedDescription }
+                }
+            }
+        }
+    }
+
     private var checklistPanel: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("检验 · " + focus.rawValue).font(.title3.bold())
-                Text(focus.question).font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Menu {
                         ForEach(moments.filter { $0.topic.kind != .tactic }) { m in
-                            Button("\(clock(m.time)) · \(m.topic.rawValue)\(m.checkSummary.map { " · " + $0 } ?? "")") {
+                            Button("\(clock(m.time)) · \(m.topic.rawValue)\(m.assessment == nil ? "" : " · 已评判")") {
                                 momentID = m.id
                                 session.seek(max(0, m.time - (session.primary?.origin ?? clip.start)))
                             }
@@ -244,31 +250,27 @@ struct TechniqueView: View {
                         Divider()
                         Button("在 \(clock(now)) 新建观察点", action: newMoment)
                     } label: {
-                        Text(activeMoment.map { "观察点 \(clock($0.time))" } ?? "选择观察点")
+                        Text(activeMoment.map { "观察点 \(clock($0.time))" } ?? "当前时刻")
                     }.fixedSize()
                     Spacer()
-                    if activeMoment == nil {
-                        Button("新建", action: newMoment).buttonStyle(.borderedProminent)
-                    }
+                }
+                Button {
+                    confirmAI = true
+                } label: {
+                    HStack {
+                        if assessing || session.preparing { ProgressView().controlSize(.small) }
+                        Text(assessing ? "AI 正在看动作…" : (activeMoment?.assessment == nil ? "AI 评判这段动作" : "重新评判"))
+                    }.frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                .disabled(assessing || session.preparing || session.primary == nil)
+                Text("取当前时刻前后约 2.5 秒的连续画面，AI 判断画面里出现的技术项，给出总评、最需要改的动作和练习。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if !aiError.isEmpty {
+                    Text(aiError).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
                 if let i = active {
-                    ForEach(focus.checkpoints) { point in
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(point.text).fontWeight(.medium)
-                            Text(point.look).font(.caption).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Picker(point.text, selection: Binding<CheckResult?>(
-                                get: { moments[i].checks[point.id] },
-                                set: { moments[i].checks[point.id] = $0 })) {
-                                Text("未判断").tag(nil as CheckResult?)
-                                ForEach(CheckResult.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
-                            }.pickerStyle(.segmented).labelsHidden()
-                        }
-                        Divider()
-                    }
-                    if let summary = moments[i].checkSummary {
-                        Text(summary).fontWeight(.semibold).foregroundStyle(Color.rinkAccent)
-                    }
+                    if let result = moments[i].assessment { assessmentCard(result) }
                     if goal.topic.kind == .technique && goal.topic == moments[i].topic {
                         Label("本场目标 · " + goal.label, systemImage: "target").font(.callout).foregroundStyle(Color.rinkAccent)
                         Picker("做到了吗", selection: $moments[i].outcome) {
@@ -276,14 +278,20 @@ struct TechniqueView: View {
                             ForEach(MomentOutcome.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
                         }.pickerStyle(.segmented)
                     }
-                    TextField("结论：下次只改一件事", text: $moments[i].conclusion, axis: .vertical)
+                    Text("结论").font(.headline)
+                    TextField("下次只改一件事", text: $moments[i].conclusion, axis: .vertical)
                         .textFieldStyle(.roundedBorder).lineLimit(2...4)
+                    DisclosureGroup(isExpanded: $showPoints) {
+                        checkpoints(i).padding(.top, 6)
+                    } label: {
+                        Text("\(focus.rawValue)要点\(moments[i].checkSummary.map { " · " + $0 } ?? "")").font(.headline)
+                    }
                 } else {
-                    Text("在要检验的动作附近新建一个观察点，再逐条判断。结果计入成长档案。")
+                    Text("点上面的按钮，会在当前时刻建立观察点并保存评判。")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Text(session.reference == nil
-                     ? "用 ½× 或 ¼× 连续播放整段动作，看完再判断，不必逐帧。可添加个人历史片段或示范作对照。"
+                     ? "可添加个人历史片段或示范作对照，同步播放同一个动作阶段。"
                      : "分别调整两侧起点，再同步播放，对比同一个动作阶段。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -294,6 +302,98 @@ struct TechniqueView: View {
         .onChange(of: activeMoment?.id) { _, _ in
             if let topic = activeMoment?.topic, let item = topic.technique, item.rawValue != record.focus {
                 record.focus = item.rawValue
+            }
+        }
+        .onDisappear { assessment?.cancel() }
+        .alert("用 \(ai.provider.rawValue) 评判这段动作？", isPresented: $confirmAI) {
+            Button("取消", role: .cancel) {}
+            Button("发送并评判", action: evaluate)
+        } message: {
+            Text("将发送本人前后约 2.5 秒的 6 张裁切画面\(session.reference == nil ? "" : "和对照 3 张")。画面可能包含邻近的其他孩子，未经同意请勿发送。")
+        }
+    }
+
+    private func assessmentCard(_ result: TechniqueAssessment) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("AI 评判").font(.caption.bold()).foregroundStyle(.secondary)
+            Text(result.summary).font(.headline).fixedSize(horizontal: false, vertical: true)
+            ForEach(result.items) { item in
+                Button {
+                    record.focus = item.item
+                    showPoints = true
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(item.item).fontWeight(.medium)
+                            Spacer()
+                            Text(item.rating.rawValue).font(.caption.bold()).foregroundStyle(.white)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Self.tint(item.rating), in: Capsule())
+                        }
+                        if !item.comment.isEmpty {
+                            Text(item.comment).font(.callout).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).help("查看这一项的逐条要点")
+            }
+            Divider()
+            labeled("最需要改", result.priority)
+            labeled("练习", result.drill)
+            labeled("下次复看", result.check)
+            Text("\(result.model) · \(shortDate(result.date))").font(.caption2).foregroundStyle(.secondary)
+        }
+        .padding(11)
+        .background(Color.rinkAccent.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .textSelection(.enabled)
+    }
+
+    private func labeled(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption.bold()).foregroundStyle(Color.rinkAccent)
+            Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    static func tint(_ rating: TechniqueRating) -> Color {
+        switch rating {
+        case .good: return Color(red: 0.16, green: 0.62, blue: 0.34)
+        case .fair: return .teal
+        case .work: return .orange
+        case .unclear: return .secondary
+        }
+    }
+
+    /// Points of the selected item: the AI's judgement with its reason, which a
+    /// person can correct.
+    private func checkpoints(_ i: Int) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("技术项", selection: Binding(get: { record.focus }, set: { value in
+                record.focus = value
+                if moments[i].topic.kind != .tactic, let topic = Topic(rawValue: value) { moments[i].topic = topic }
+            })) {
+                ForEach(TechniqueFocus.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
+            }.labelsHidden()
+            ForEach(focus.checkpoints) { point in
+                let reason = moments[i].assessment?.items.lazy.compactMap { $0.reasons[point.id] }.first
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(point.text).fontWeight(.medium)
+                        Spacer()
+                        if let value = moments[i].result(point.id) {
+                            Text((moments[i].corrected(point.id) ? "人工 · " : "AI · ") + value.rawValue)
+                                .font(.caption).foregroundStyle(value == .wrong ? Color.orange : Color.secondary)
+                        }
+                    }
+                    Text(reason ?? point.look).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Picker(point.text, selection: Binding<CheckResult?>(
+                        get: { moments[i].checks[point.id] },
+                        set: { moments[i].checks[point.id] = $0 })) {
+                        Text(moments[i].assessment == nil ? "未判断" : "按 AI").tag(nil as CheckResult?)
+                        ForEach(CheckResult.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                    }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
+                }
             }
         }
     }

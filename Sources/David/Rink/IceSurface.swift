@@ -48,6 +48,7 @@ extension RinkRole {
         case .teammate: Color(red: 0.11, green: 0.36, blue: 0.84)
         case .opponent: Color(red: 0.86, green: 0.26, blue: 0.16)
         case .unknown: Color(red:0.43,green:0.48,blue:0.56)
+        case .referee: Color(red:0.16,green:0.16,blue:0.16)
         case .puck: Color(red: 0.08, green: 0.11, blue: 0.19)
         }
     }

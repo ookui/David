@@ -305,11 +305,18 @@ struct ReviewDesk: View {
                 }
             }
             Text(current.topic.question).font(.callout).lineSpacing(3).fixedSize(horizontal:false,vertical:true)
-            if current.topic.kind == .technique {
+            if current.topic.kind == .technique || current.assessment != nil {
+                if let result = current.assessment {
+                    VStack(alignment:.leading,spacing:3) {
+                        Text("AI 评判 · " + result.summary).font(.callout).fixedSize(horizontal:false,vertical:true)
+                        Text("最需要改 · " + result.priority).font(.callout).foregroundStyle(Color.rinkAccent)
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
+                }
                 HStack {
-                    Text(current.checkSummary.map { "清单 · " + $0 } ?? "尚未逐项检验").font(.callout)
+                    Text(current.checkSummary.map { "要点 · " + $0 } ?? (current.assessment == nil ? "尚未评判" : "")).font(.callout)
                     Spacer()
-                    Button("逐项检验") { store.momentID = current.id; store.section = .technique }
+                    Button(current.assessment == nil ? "去技术分析评判" : "查看评判") { store.momentID = current.id; store.section = .technique }
                 }
             }
             TextField("孩子先说自己的选择或感受",text:m.childChoice,axis:.vertical).lineLimit(2...6)

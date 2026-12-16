@@ -171,8 +171,12 @@ struct GrowthView: View {
                     if let o = m.outcome { Text(o.rawValue).font(.caption).foregroundStyle(o == .done ? Color.teal : Color.orange) }
                     if c.status != .kept { Text(c.status.rawValue).font(.caption).foregroundStyle(.secondary) }
                 }
+                if let result = m.assessment {
+                    let weak = result.items.filter { $0.rating == .work }.map(\.item)
+                    Text("AI 评判    " + result.summary + (weak.isEmpty ? "" : " · 需改进：" + weak.joined(separator: "、")))
+                }
                 if let summary = m.checkSummary {
-                    let wrong = m.checklist.filter { m.checks[$0.id] == .wrong }.map(\.text)
+                    let wrong = m.checklist.filter { m.result($0.id) == .wrong }.map(\.text)
                     Text("清单    " + summary + (wrong.isEmpty ? "" : " · 需改：" + wrong.joined(separator: "、")))
                 }
                 if !m.childChoice.isEmpty { Text("孩子    " + m.childChoice) }

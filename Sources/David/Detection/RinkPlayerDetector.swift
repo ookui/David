@@ -158,7 +158,9 @@ enum RinkPlayerDetector {
             // Over 88 central shirt pixels, count white cloth in shade too.
             // A dark sweater by itself cannot distinguish navy from black.
             var team: RinkRole = .unknown
-            if color == .white {
+            if Self.striped(image) {
+                team = .referee
+            } else if color == .white {
                 if light >= 40 { team = .teammate }
                 else if light < 16 && (dark >= 36 || saturated >= 32) { team = .opponent }
             } else if color != .any {
@@ -166,6 +168,36 @@ enum RinkPlayerDetector {
                 else if light >= 42 || (own < 5 && saturated >= 36) { team = .opponent }
             }
             self.init(rect: rect, role: team, shirt: shirt / 88, helmet: helmet / 40)
+        }
+
+        /// A referee shirt has vertical black and white stripes: across the
+        /// torso, columns alternate between dark and light, and each column
+        /// keeps its shade from chest to waist. Numbers and logos on a plain
+        /// jersey do not, and coloured cloth is never counted as a stripe.
+        static func striped(_ image: CGImage) -> Bool {
+            let w = 32, h = 64
+            guard image.width >= 18, image.height >= 40, let px = rgb(image, width: w, height: h) else { return false }
+            let rows = Int(Double(h) * 0.24)..<Int(Double(h) * 0.50)
+            let columns = Int(Double(w) * 0.24)..<Int(Double(w) * 0.76)
+            var classes: [Int] = []   // 0 dark, 1 light, -1 mixed
+            for x in columns {
+                var dark = 0, light = 0
+                for y in rows {
+                    let k = (w*y+x)*4
+                    let r = Double(px[k])/255, g = Double(px[k+1])/255, b = Double(px[k+2])/255
+                    guard max(r,g,b) - min(r,g,b) < 0.17 else { continue }
+                    let l = 0.3*r + 0.59*g + 0.11*b
+                    if l < 0.32 { dark += 1 } else if l > 0.58 { light += 1 }
+                }
+                let n = Double(rows.count)
+                classes.append(Double(dark) >= 0.62*n ? 0 : (Double(light) >= 0.62*n ? 1 : -1))
+            }
+            let clear = classes.filter { $0 >= 0 }
+            guard clear.count * 10 >= classes.count * 6 else { return false }
+            let dark = clear.filter { $0 == 0 }.count, light = clear.count - dark
+            guard dark * 4 >= clear.count, light * 4 >= clear.count else { return false }
+            let changes = zip(clear, clear.dropFirst()).filter { $0.0 != $0.1 }.count
+            return changes >= 3
         }
     }
 
@@ -215,6 +247,7 @@ enum RinkPlayerDetector {
         var velocity = CGPoint.zero
         var camera = CGPoint.zero
         var votes: Int
+        var officials = 0
         let id = UUID()
 
         init(_ person: Observation, time: Double) {
@@ -222,6 +255,7 @@ enum RinkPlayerDetector {
             self.time = time
             samples = [RinkSample(time: time, point: person.foot, detected: true)]
             votes = Self.vote(person)
+            officials = person.role == .referee ? 1 : 0
         }
 
         static func vote(_ person: Observation) -> Int {
@@ -229,6 +263,8 @@ enum RinkPlayerDetector {
         }
 
         var team: RinkRole {
+            // Stripes are only visible when the official faces the camera.
+            if officials >= 2 && officials*5 >= samples.count*2 { return .referee }
             guard abs(votes)*4 >= samples.count else { return .unknown }
             return votes > 0 ? .teammate : .opponent
         }
@@ -259,6 +295,7 @@ enum RinkPlayerDetector {
             time = now
             samples.append(RinkSample(time: now, point: person.foot, detected: true))
             votes += Self.vote(person)
+            if person.role == .referee { officials += 1 }
         }
 
         var token: RinkToken {

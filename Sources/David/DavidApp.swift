@@ -222,12 +222,7 @@ struct GameWorkspace: View {
                     }
                 })) {
                     ForEach(tabs) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:460)
-                if store.section.isTactics {
-                    Picker("战术模式",selection:Binding<SectionID>(get:{ store.section },set:{ store.section = $0 })) {
-                        ForEach(SectionID.tactics) { Text($0.rawValue).tag($0) }
-                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:330)
-                }
+                }.pickerStyle(.segmented).labelsHidden().controlSize(.large).frame(maxWidth:560)
                 Spacer()
             }
         }.padding(.horizontal,18).padding(.vertical,10)
@@ -241,8 +236,8 @@ struct GameWorkspace: View {
                     wanted.contains { a.title.contains($0.rawValue) } && !wanted.contains { b.title.contains($0.rawValue) }
                 }
             TechniqueView(clip:TechniqueClip(id:c.id.uuidString,title:"\(game.name) · \(movie.label)\(game.number.isEmpty ? "" : " #" + game.number)",url:movie.url,start:c.start,end:c.end,boxes:c.boxes,number:game.number),references:refs,record:link.technique,
-                          moments:link.moments,momentID:$store.momentID,goal:game.goal) { text,images,time,moment in
-                store.ask(game,c,time:time,context:text,title:"技术检验",images:images,moment:moment)
+                          moments:link.moments,momentID:$store.momentID,goal:game.goal) { note in
+                store.edit(game.id,c.id) { $0.notes.insert(note,at:0) }
             }
         } else {
             RinkView(url:movie.url,start:c.start,end:c.end,boxes:c.boxes,number:game.number,

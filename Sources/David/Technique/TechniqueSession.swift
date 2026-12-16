@@ -318,10 +318,9 @@ final class TechniqueSession: ObservableObject {
         }
     }
 
-    /// Frames across the movement (about two seconds) so the model judges the
-    /// motion, not a pose. The checklist decides what to look at.
-    func prepareAnalysis(focus: TechniqueFocus, checklist: String, notes: String,
-                         callback: @escaping (String, [Data], Double) -> Void) {
+    /// Frames across about two and a half seconds of the movement, so the
+    /// assessment is about motion. Returns the frames with one line each.
+    func prepareFrames(callback: @escaping ([String], [Data], Double, Bool) -> Void) {
         guard !preparing, primary != nil else { return }
         pause()
         let time = elapsed, lanes = self.lanes, span = self.span
@@ -335,7 +334,7 @@ final class TechniqueSession: ObservableObject {
             values = values.reduce(into: [Double]()) { list, v in if !list.contains(where: { abs($0 - v) < 0.05 }) { list.append(v) } }
             return values.sorted()
         }
-        let mine = offsets([-0.9, -0.45, 0, 0.45, 0.9])
+        let mine = offsets([-1.25, -0.75, -0.25, 0.25, 0.75, 1.25])
         let theirs = offsets([-0.6, 0, 0.6])
         preparing = true
         preparation = Task { [weak self] in
@@ -354,7 +353,7 @@ final class TechniqueSession: ObservableObject {
                         let data = try await lane.reader.jpeg(time: absolute, selection: crop)
                         try Task.checkCancellation()
                         images.append(data)
-                        lines.append("图\(images.count) · \(index == 0 ? "本人" : "对照") · \(TechniqueMath.clock(absolute)) · 仅看裁切区域中央的球员")
+                        lines.append("图\(images.count) · \(index == 0 ? "本人" : "对照") · \(TechniqueMath.clock(absolute))")
                     }
                     if index == 0 && images.isEmpty {
                         self?.preparing = false
@@ -362,17 +361,9 @@ final class TechniqueSession: ObservableObject {
                         return
                     }
                 }
-                let prompt = """
-                你是青少年冰球技术教练。按时间顺序看以下连续画面，检验“\(focus.rawValue)”。\(focus.question)
-                \(lines.joined(separator: "\n"))
-                逐条判断下面的要点，每条写“对 / 不对 / 看不清”和一句依据。看的是整个连续动作，不要报关节角度或单帧细节，不从画面推算力量、距离或速度。
-                \(checklist)
-                \(notes.isEmpty ? "" : "家长或教练已记录：\n" + notes)
-                最后给出：最需要改的一项、一个适合 9–12 岁孩子的冰上练习，以及下次复看时的检查方法。对照画面只作动作参考，说明机位和阶段差异。无法分辨球员时明确指出。
-                """
                 try Task.checkCancellation()
                 self?.preparing = false
-                callback(prompt, images, lanes[0].origin + time)
+                callback(lines, images, lanes[0].origin + time, lanes.count > 1)
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.preparing = false
