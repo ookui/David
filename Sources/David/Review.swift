@@ -56,8 +56,9 @@ struct SourceView: View {
                     Button("剪下前后 5 秒") { store.capture(game,movie,at:time) }
                 }
                 Text("背号看不清时，暂停并框选球员，可向前后各追踪 12 秒。播放器中的“标记”会在覆盖此刻的片段里加一个观察点，没有片段时先剪下前后 5 秒。")
-                    .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal:false,vertical:true)
-            }.padding(18)
+                    .foregroundStyle(.secondary).font(.callout).lineLimit(3)
+                    .help("背号看不清时，暂停并框选球员，可向前后各追踪 12 秒。")
+            }.padding(18).frame(maxWidth:.infinity,maxHeight:.infinity)
             Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {

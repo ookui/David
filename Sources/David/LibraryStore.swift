@@ -490,6 +490,9 @@ final class LibraryStore: ObservableObject {
         let c = clip ?? Highlight(sourceID: movie.id, start: max(0, seed.time-12),
                                   end: min(movie.duration, seed.time+12))
         run("向前后追踪球员") { progress in
+            let drawn = seed
+            let seed = await ShiftDetector.snap(drawn, url: movie.url)
+            let snapped = seed.rect != drawn.rect
             let result = try await ShiftDetector.retrack(url: movie.url, seed: seed,
                 clip: c, color: game.color, progress: progress)
             try Task.checkCancellation()
@@ -501,7 +504,9 @@ final class LibraryStore: ObservableObject {
                 if $0.decision == nil { $0.decision = seed.time }
             }
             if clip == nil { self.enqueueExport(game.id, clips: [target.id]) }
-            self.notice = result.count > 1 ? "已更新 \(result.count) 个定位点。交叉或遮挡时，无法定位的画面会暂时隐藏标记。" : "只定位到当前帧，请在背号更清楚的位置重新框选。"
+            self.notice = result.count > 1
+                ? (snapped ? "框选已贴合到画面中的球员，" : "未在框内识别出完整球员，按原框追踪，") + "已更新 \(result.count) 个定位点。交叉或遮挡时，无法定位的画面会暂时隐藏标记。"
+                : "只定位到当前帧，请在背号更清楚的位置重新框选。"
         }
     }
     func saveAnalysis(_ game: Match, _ clip: Highlight) {

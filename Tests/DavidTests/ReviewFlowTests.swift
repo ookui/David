@@ -169,3 +169,26 @@ struct RinkGeometryTests {
         #expect(unknown?.observation.contains("左路") == false)
     }
 }
+
+@Suite("框选贴合球员")
+struct SeedSnapTests {
+    @Test func looseBoxSnapsToThePersonInsideIt() {
+        // A loose box over the boards and one skater; another skater outside.
+        let drawn = CGRect(x: 0.42, y: 0.45, width: 0.055, height: 0.19)
+        let skater = CGRect(x: 0.435, y: 0.53, width: 0.02, height: 0.09)
+        let other = CGRect(x: 0.60, y: 0.55, width: 0.02, height: 0.09)
+        #expect(ShiftDetector.bestPerson(for: drawn, tap: false, among: [other, skater]) == skater)
+        // Nobody mostly inside the box: keep the drawing.
+        #expect(ShiftDetector.bestPerson(for: drawn, tap: false, among: [other]) == nil)
+        // A click picks the person under the pointer.
+        let click = CGRect(x: 0.44, y: 0.55, width: 0.01, height: 0.02)
+        #expect(ShiftDetector.bestPerson(for: click, tap: true, among: [other, skater]) == skater)
+    }
+
+    @Test func ofTwoPeopleInsideTheOneNearTheCentreWins() {
+        let drawn = CGRect(x: 0.40, y: 0.40, width: 0.12, height: 0.25)
+        let centred = CGRect(x: 0.45, y: 0.47, width: 0.025, height: 0.11)
+        let edge = CGRect(x: 0.405, y: 0.41, width: 0.025, height: 0.11)
+        #expect(ShiftDetector.bestPerson(for: drawn, tap: false, among: [edge, centred]) == centred)
+    }
+}

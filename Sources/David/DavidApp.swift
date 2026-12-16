@@ -75,7 +75,7 @@ struct Workspace: View {
                     if let g = store.current {
                         Section(g.kind.rawValue + " · " + g.name) {
                             nav(.source)
-                            nav(.review).badge(g.clips.filter { $0.status == .pending }.count)
+                            nav(.review,badge:g.clips.filter { $0.status == .pending }.count)
                             if g.kind != .practice { nav(.coach) }
                             nav(.technique)
                         }
@@ -117,17 +117,25 @@ struct Workspace: View {
             }
             .navigationTitle(store.section.title)
             .toolbar {
-                if let g = store.current, store.section != .library && store.section != .growth {
-                    ToolbarItem(placement:.navigation) {
-                        Menu {
-                            ForEach(store.archive.matches) { item in Button(item.name) { store.open(item) } }
-                            Divider()
-                            Button("编辑信息与目标…") { store.editor = MatchDraft(value:g,urls:[],editing:true) }.disabled(store.busy != nil)
-                        } label:{ Text(g.name).lineLimit(1).frame(maxWidth:225) }
+                // Keep the same toolbar items on every page and change only
+                // their contents. Adding or removing items makes the window
+                // lose its top safe area, which pushes the sidebar under the
+                // window buttons.
+                ToolbarItem(placement:.navigation) {
+                    HStack(spacing:14) {
+                        if let g = store.current, store.section != .library && store.section != .growth {
+                            Menu {
+                                ForEach(store.archive.matches) { item in Button(item.name) { store.open(item) } }
+                                Divider()
+                                Button("编辑信息与目标…") { store.editor = MatchDraft(value:g,urls:[],editing:true) }.disabled(store.busy != nil)
+                            } label:{ Text(g.name).lineLimit(1).frame(maxWidth:200) }
+                            if store.section.isClipPage, let c = store.clip {
+                                ClipSwitcher(game:g,clip:c)
+                            }
+                        } else {
+                            Text("David").font(.headline)
+                        }
                     }
-                }
-                if store.section.isClipPage, let g = store.current, let c = store.clip {
-                    ToolbarItem(placement:.principal) { ClipSwitcher(game:g,clip:c) }
                 }
                 ToolbarItemGroup(placement:.primaryAction) {
                     Button { store.newGame() } label:{ Label("导入录像",systemImage:"plus") }
@@ -144,9 +152,10 @@ struct Workspace: View {
             Button("好") { store.message = nil }
         } message: { Text(store.message ?? "") }
     }
-    func nav(_ s: SectionID) -> some View {
-        Label(s.sidebarTitle,systemImage:s.icon).tag(s).padding(.vertical,4)
-            .disabled(!store.canOpen(s))
+    func nav(_ s: SectionID, badge: Int = 0) -> some View {
+        // The tag must be the row's outermost identity for the selection to show.
+        Label(s.sidebarTitle,systemImage:s.icon).badge(badge).padding(.vertical,4)
+            .disabled(!store.canOpen(s)).tag(s)
     }
 }
 struct GameWorkspace: View {
