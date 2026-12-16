@@ -7,11 +7,22 @@ try FileManager.default.createDirectory(at: folder,withIntermediateDirectories:t
 func color(_ s:Int) -> CGColor {
     CGColor(red:CGFloat((s>>16)&255)/255,green:CGFloat((s>>8)&255)/255,blue:CGFloat(s&255)/255,alpha:1)
 }
+// The artwork in scripts/AppIcon.png (1024 × 1024, tile and shadow included)
+// is the icon. The drawn mark below is only a fallback when it is missing.
+let artwork: CGImage? = {
+    let url = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("scripts/AppIcon.png")
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    return CGImageSourceCreateImageAtIndex(source, 0, nil)
+}()
 for side in [16,32,128,256,512] {
     for scale in 1...2 {
         let size = side * scale
         let c = CGContext(data:nil,width:size,height:size,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
         c.scaleBy(x:CGFloat(size)/1024,y:CGFloat(size)/1024)
+        if let artwork {
+            c.interpolationQuality = .high
+            c.draw(artwork, in: CGRect(x:0,y:0,width:1024,height:1024))
+        } else {
         let outer = CGPath(roundedRect:CGRect(x:91,y:91,width:842,height:842),cornerWidth:197,cornerHeight:197,transform:nil)
         c.saveGState()
         c.setShadow(offset:CGSize(width:0,height:-15),blur:22,color:CGColor(gray:0,alpha:0.32))
@@ -31,6 +42,7 @@ for side in [16,32,128,256,512] {
         c.strokePath()
         c.setFillColor(color(0xFFFFFF)); c.fillEllipse(in:CGRect(x:145,y:5,width:144,height:144))
         c.setFillColor(color(0x143955)); c.move(to:CGPoint(x:199,y:40)); c.addLine(to:CGPoint(x:199,y:114)); c.addLine(to:CGPoint(x:254,y:77)); c.fillPath()
+        }
         let name = "icon_\(side)x\(side)" + (scale == 2 ? "@2x" : "") + ".png"
         let out = CGImageDestinationCreateWithURL(folder.appendingPathComponent(name) as CFURL,UTType.png.identifier as CFString,1,nil)!
         CGImageDestinationAddImage(out,c.makeImage()!,nil)
