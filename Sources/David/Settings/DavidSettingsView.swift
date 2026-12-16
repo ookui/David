@@ -20,10 +20,10 @@ struct DavidSettingsView: View {
                     Stepper("识别片段前后各保留 \(store.preferences.padding) 秒", value: $store.preferences.padding, in: 1...20)
                 }
                 Section("播放") {
-                    Toggle("显示头顶号码和脚下圆圈", isOn: $markers)
+                    Toggle("播放时显示头顶号码和脚下圆圈", isOn: $markers)
                 }
                 Section("视频导出默认值") {
-                    Toggle("显示头顶号码和脚下圆圈", isOn: $store.preferences.marked)
+                    Toggle("导出时把号码和圆圈写入画面", isOn: $store.preferences.marked)
                     Toggle("模糊检测到的人脸，包括目标球员", isOn: $store.preferences.blurFaces)
                     Text("资料库中的分析片段保存时可模糊人脸，号码和圆圈随播放显示。另存 MP4 时可将标记写入画面。分享前请检查成片。")
                         .font(.callout).foregroundStyle(.secondary)
@@ -53,19 +53,20 @@ struct DavidSettingsView: View {
                         .disabled(store.preferences.output == nil && store.archive.sharedClips == nil)
                 }
                 .disabled(store.busy != nil || store.readFailure != nil)
-                Toggle("自动保存新识别的待确认片段", isOn: $store.preferences.autoExport)
-                Text("手动剪辑或确认后，带球员定位的片段会保存到资料库的 Clips 或指定子目录。选库外目录时，开启自动保存会另外导出到本机指定位置。")
+                Toggle("核验为本人后自动保存分析片段", isOn: $store.preferences.saveOnConfirm)
+                Toggle("自动保存新识别的待核验片段", isOn: $store.preferences.autoExport)
+                Text("带球员定位的片段保存到资料库的 Clips 或指定子目录，换电脑时没有原片也能复盘。关闭第一项后，只在点“保存分析片段”或手动剪辑时保存。选库外目录时，开启自动保存会另外导出到本机指定位置。")
                     .font(.callout).foregroundStyle(.secondary)
                 if store.outputFolder.path != store.analysisFolder.path {
                     Text("库内分析片段").font(.caption)
                     folder(store.analysisFolder)
                 }
-                Button("补存已确认的球员片段") { store.saveConfirmed() }
+                Button("补存已核验为本人的片段") { store.saveConfirmed() }
                     .disabled(store.busy != nil || store.readFailure != nil)
                 Text("比赛原片保留在原处。其他 Mac 可直接复盘已保存的片段，重新扫描整场时才需要原片。")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            Section("比赛资料库 · 轨迹、笔记和战术白板") {
+            Section("资料库 · 轨迹、观察点和战术白板") {
                 folder(store.libraryFolder)
                 HStack {
                     Button("打开资料库…") {

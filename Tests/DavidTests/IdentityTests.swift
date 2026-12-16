@@ -78,7 +78,7 @@ struct IdentityTests {
         var game = Match(number:"88",movies:[movie])
         let anchor = player(4,0.25,number:true)
         let old = Highlight(sourceID:movie.id,start:0,end:16,boxes:[player(4,0.6)],confidence:0.68,
-                            status:.kept,favorite:true,coachReply:"继续滑行",decision:4)
+                            status:.kept,favorite:true,moments:[Moment(time:4,coachReply:"继续滑行")],decision:4)
         var manual = old
         manual.id = UUID()
         manual.modified = true
@@ -90,7 +90,7 @@ struct IdentityTests {
         #expect(changes.added == 0 && changes.refreshed == 1)
         let revised = try #require(game.clips.first)
         #expect(revised.id == old.id && revised.status == .kept && revised.favorite)
-        #expect(revised.coachReply == old.coachReply && revised.decision == old.decision)
+        #expect(revised.moments == old.moments && revised.decision == old.decision)
         #expect(revised.boxes.first == anchor)
         #expect(game.clips[1].boxes == manual.boxes)
         let reel = try #require(game.reel(game.kept).first)

@@ -12,6 +12,12 @@ struct DavidPreferences: Codable, Equatable {
     var blurFaces = false
     var autoExport = false
     var output: URL?
+    /// Optional so that preferences saved by older versions still decode.
+    var exportOnConfirm: Bool? = nil
+    var saveOnConfirm: Bool {
+        get { exportOnConfirm ?? true }
+        set { exportOnConfirm = newValue }
+    }
 
     static func read(_ defaults: UserDefaults?) -> Self {
         guard let data = defaults?.data(forKey: defaultsKey),
@@ -176,8 +182,11 @@ extension Archive {
     }
 
     static func decoded(_ data: Data, at file: URL) throws -> Archive {
-        let archive = try JSONDecoder().decode(Archive.self, from: data)
-        guard archive.version == 1 else { throw LocalError("请使用新版 David 读取比赛记录。") }
+        var archive = try JSONDecoder().decode(Archive.self, from: data)
+        guard (1...Archive.currentVersion).contains(archive.version) else { throw LocalError("请使用新版 David 读取比赛记录。") }
+        // Older records are upgraded in memory and written in the new format on the next save.
+        archive.version = Archive.currentVersion
+        archive.linkPlayers()
         return try LibraryMedia.mapping(archive) {
             try LibraryMedia.resolve($0, root: file.deletingLastPathComponent())
         }

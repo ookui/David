@@ -15,6 +15,7 @@ struct PromptDraft: Identifiable {
     var start: Double = 0
     var tactical: TacticalContext? = nil
     var technique = false
+    var moment: UUID? = nil
 }
 struct MatchDraft: Identifiable {
     var id = UUID()
@@ -54,7 +55,14 @@ final class LibraryStore: ObservableObject {
     @Published var matchID: UUID?
     @Published var movieID: UUID?
     @Published var clipID: UUID?
-    @Published var section: SectionID = .library
+    /// The moment selected in the clip notes. Opening a moment from the growth
+    /// record also seeks the player to it.
+    @Published var momentID: UUID?
+    @Published var section: SectionID = .library {
+        didSet { if section.isTactics { lastTactics = section } }
+    }
+    /// The tactics mode reopened by the “战术复盘” tab.
+    private(set) var lastTactics: SectionID = .rink
     @Published var editor: MatchDraft?
     @Published var prompt: PromptDraft?
     @Published var exportOpen = false
@@ -217,6 +225,13 @@ final class LibraryStore: ObservableObject {
         catch { message = "比赛记录保存失败。\(error.localizedDescription)" }
     }
     var current: Match? { archive.matches.first { $0.id == matchID } }
+    func canOpen(_ section: SectionID) -> Bool {
+        switch section {
+        case .library: return true
+        case .growth: return !archive.matches.isEmpty
+        default: return current != nil
+        }
+    }
     var clip: Highlight? { current?.clips.first { $0.id == clipID } }
     var source: MovieSource? { current?.movies.first { $0.id == movieID } }
     func binding(_ match: Match) -> Binding<Match> {
@@ -237,7 +252,7 @@ final class LibraryStore: ObservableObject {
             let old = game.clips[i]
             block(&game.clips[i])
             let clip = game.clips[i]
-            changed = clip.status == .kept && (old.status != clip.status ||
+            changed = preferences.saveOnConfirm && clip.status == .kept && (old.status != clip.status ||
                 old.start != clip.start || old.end != clip.end || (old.boxes != clip.boxes && clip.analysis == nil))
         }
         if changed { enqueueExport(id, clips:[clipID]) }
@@ -246,13 +261,18 @@ final class LibraryStore: ObservableObject {
         notice = nil
         seek = nil
         requestedAdvice = nil
+        momentID = nil
         matchID = match.id
         let c = clip ?? match.firstAvailable ?? match.timeline.first(where: { $0.status != .excluded }) ?? match.timeline.first
         movieID = c?.sourceID ?? match.movies.first?.id
         clipID = c?.id
     }
-    func open(_ match: Match, _ clip: Highlight? = nil, _ page: SectionID? = nil) {
+    func open(_ match: Match, _ clip: Highlight? = nil, _ page: SectionID? = nil, moment: Moment? = nil) {
         choose(match, clip:clip)
+        if let moment {
+            momentID = moment.id
+            seek = moment.time
+        }
         section = page ?? (clipID == nil ? .source : .review)
     }
     func remove(_ id: UUID) {
@@ -268,7 +288,8 @@ final class LibraryStore: ObservableObject {
         var match = Match()
         if let last = archive.matches.first(where: { !$0.demo }) {
             match.player = last.player; match.team = last.team; match.color = last.color
-            match.number = last.number; match.role = last.role
+            match.number = last.number; match.role = last.role; match.playerID = last.playerID
+            match.goal = archive.player(last.playerID)?.nextGoal ?? Goal()
         }
         match.name = urls.first?.deletingPathExtension().lastPathComponent ?? ""
         editor = MatchDraft(value:match, urls:urls)
@@ -276,6 +297,15 @@ final class LibraryStore: ObservableObject {
     func add(_ draft: MatchDraft, movies: [MovieSource]) {
         var match = draft.value
         match.movies += movies
+        let typed = match.player.trimmingCharacters(in: .whitespacesAndNewlines)
+        if draft.editing, let id = match.playerID, let record = archive.player(id), !typed.isEmpty, record.name != typed,
+           !archive.players.contains(where: { $0.name == typed }),
+           !archive.matches.contains(where: { $0.playerID == id && $0.id != match.id }) {
+            // The record belongs to this session alone: correcting the name renames it.
+            renamePlayer(id, to: typed)
+        } else if !match.demo {
+            match.playerID = resolvePlayer(named: typed, fallback: match.playerID)
+        }
         if draft.editing {
             update(match.id) { existing in
                 match.clips = existing.clips
@@ -288,6 +318,30 @@ final class LibraryStore: ObservableObject {
         }
         editor = nil
         save()
+    }
+    /// Sessions refer to a player record. A typed name that matches an existing
+    /// player joins that record; a new name creates one.
+    func resolvePlayer(named raw: String, fallback: UUID?) -> UUID {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let existing = archive.players.first(where: { $0.name == name && !name.isEmpty }) { return existing.id }
+        if name.isEmpty, let fallback, archive.player(fallback) != nil { return fallback }
+        let created = Player(name: name.isEmpty ? "未命名球员" : name)
+        archive.players.append(created)
+        return created.id
+    }
+    func renamePlayer(_ id: UUID, to raw: String) {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let i = archive.players.firstIndex(where: { $0.id == id }) else { return }
+        if let other = archive.players.first(where: { $0.name == name && $0.id != id }) {
+            message = "已有名为「\(other.name)」的球员，请换一个名称。"
+            return
+        }
+        archive.players[i].name = name
+        for j in archive.matches.indices where archive.matches[j].playerID == id { archive.matches[j].player = name }
+    }
+    func setNextGoal(_ goal: Goal?, for player: UUID) {
+        guard let i = archive.players.firstIndex(where: { $0.id == player }) else { return }
+        archive.players[i].nextGoal = goal?.isEmpty == true ? nil : goal
     }
     func pickMovies(multiple: Bool = true) -> [URL] {
         let panel = NSOpenPanel()
@@ -357,30 +411,72 @@ final class LibraryStore: ObservableObject {
                 self.open(g, pending)
             }
             self.notice = count + refreshed > 0
-                ? "已更新 \(refreshed) 段轨迹，新增 \(count) 个待确认片段。已保留人工修正和笔记。"
+                ? "已更新 \(refreshed) 段轨迹，新增 \(count) 个待核验片段。已保留人工修正和笔记。"
                 : "没有可更新的自动片段。可查看同色候选，或暂停后在原片中框选球员。"
         }
     }
+    /// The clip that already covers a moment in the source, preferring the open one.
+    func covering(_ game: Match, _ movie: MovieSource, at time: Double) -> Highlight? {
+        let candidates = game.clips.filter {
+            $0.sourceID == movie.id && $0.status != .excluded && ($0.start...$0.end).contains(time)
+        }
+        return candidates.first { $0.id == clipID } ?? candidates.min { $0.length < $1.length }
+    }
+    /// Add a moment to a clip. Marking from the source reuses a covering clip
+    /// and only cuts a new one when none exists.
     @discardableResult
-    func capture(_ game: Match, _ movie: MovieSource, at time: Double, margin: Double = 5, favorite: Bool = true, bounds: ClosedRange<Double>? = nil) -> Highlight {
+    func mark(_ game: Match, _ movie: MovieSource, at time: Double) -> Moment? {
+        let clip = covering(game, movie, at: time) ?? capture(game, movie, at: time)
+        guard let current = archive.matches.first(where: { $0.id == game.id }) else { return nil }
+        return addMoment(current, clip, at: time)
+    }
+    @discardableResult
+    func addMoment(_ game: Match, _ clip: Highlight, at time: Double, topic: Topic? = nil) -> Moment {
+        if let existing = clip.moment(near: time, within: 0.3) {
+            open(game, clip, section.isClipPage ? section : .review, moment: existing)
+            return existing
+        }
+        let defaultTopic = topic ?? (game.goal.topic != .none ? game.goal.topic : clip.topics.last ?? .none)
+        let moment = Moment(time: min(clip.end, max(clip.start, time)), topic: defaultTopic)
+        edit(game.id, clip.id) { c in
+            c.moments.append(moment)
+            c.moments.sort { $0.time < $1.time }
+            if c.decision == nil { c.decision = moment.time }
+        }
+        if let g = current, let c = g.clips.first(where: { $0.id == clip.id }) {
+            open(g, c, section.isClipPage ? section : .review, moment: moment)
+        }
+        return moment
+    }
+    func removeMoment(_ game: Match, _ clip: Highlight, _ id: UUID) {
+        edit(game.id, clip.id) { c in
+            c.moments.removeAll { $0.id == id }
+            for i in c.notes.indices where c.notes[i].moment == id { c.notes[i].moment = nil }
+        }
+        if momentID == id { momentID = nil }
+    }
+    @discardableResult
+    func capture(_ game: Match, _ movie: MovieSource, at time: Double, margin: Double = 5, favorite: Bool = false, bounds: ClosedRange<Double>? = nil) -> Highlight {
         let excerpt = game.source(movie.id)?.url == movie.url ? nil :
             game.clips.first(where: { $0.analysis?.playbackURL == movie.url })?.analysis
         let a = max(excerpt?.start ?? 0,bounds?.lowerBound ?? time-margin)
         let b = min(movie.duration,bounds?.upperBound ?? time+margin)
-        var new = Highlight(sourceID:movie.id, start:a, end:b, status:favorite ? .kept : .pending, favorite:favorite)
+        var new = Highlight(sourceID:movie.id, start:a, end:b, favorite:favorite)
         new.decision = time
         new.analysis = excerpt
         new.ink = movie.strokes
         let available = game.clips.filter {
             $0.sourceID == movie.id && $0.status != .excluded && $0.end >= a && $0.start <= b
         }
+        // A cut inside a clip already checked as our player keeps that identity.
+        // Marking or cutting never confirms identity by itself.
+        if available.contains(where: { $0.status == .kept && ($0.start...$0.end).contains(time) }) { new.status = .kept }
         // A selection made in the source player may be outside the current
         // clip. Keep the same corrected track that the user just saw there.
         let inherited = excerpt != nil ? available.first(where: { $0.id == clipID })?.boxes ?? []
                                        : game.reel(available).flatMap(\.boxes)
         new.boxes = inherited.filter { (a...b).contains($0.time) }
         if let original = available.first(where: { $0.id == clipID && ($0.start...$0.end).contains(time) }) {
-            new.topic = original.topic
             new.ink += original.ink
         }
         update(game.id) { $0.clips.append(new) }
@@ -396,7 +492,7 @@ final class LibraryStore: ObservableObject {
             let result = try await ShiftDetector.retrack(url: movie.url, seed: seed,
                 clip: c, color: game.color, progress: progress)
             try Task.checkCancellation()
-            let target = clip ?? self.capture(game,movie,at:seed.time,margin:12,favorite:false)
+            let target = clip ?? self.capture(game,movie,at:seed.time,margin:12)
             self.undoBoxes[target.id] = TrackUndo(boxes: target.boxes, modified: target.modified, decision: target.decision)
             self.edit(game.id,target.id) {
                 $0.boxes = result
@@ -418,7 +514,7 @@ final class LibraryStore: ObservableObject {
                 exportQueue.append((game.id,clip.id))
             }
         }
-        if exportQueue.isEmpty { notice = "暂无带球员定位的已确认片段。" }
+        if exportQueue.isEmpty { notice = "暂无带球员定位、已核验为本人的片段。" }
         beginQueuedExport()
     }
 
@@ -427,7 +523,7 @@ final class LibraryStore: ObservableObject {
               let match = archive.matches.first(where: { $0.id == game }), !match.demo else { return }
         for id in clips {
             guard let clip = match.clips.first(where: { $0.id == id }),
-                  explicit || clip.status == .kept || preferences.autoExport,
+                  explicit || (clip.status == .kept && preferences.saveOnConfirm) || preferences.autoExport,
                   !exportQueue.contains(where: { $0.0 == game && $0.1 == id }) else { continue }
             if AnalysisMedia.eligible(match, clip) {
                 exportQueue.append((game,id))
@@ -514,17 +610,19 @@ final class LibraryStore: ObservableObject {
         }
         let task = isTech ? "根据提供的画面和测量值，比较同一动作阶段，指出一个可改善的动作、练习方式和判断改进的依据。避免推测肌肉发力、伤病或把成年运动员的角度当作儿童标准。" :
             "只根据决策时刻及之前的站位和分工分析。先判断球员能看到什么、能否接应，以及对手是否能封住路线。关键信息不足时，先问孩子一两个具体问题。信息足够时，给出一个首选动作、理由及风险。区分实际站位和假设路线。"
-        let fallback = clip.coachQuestion.isEmpty ? clip.topic.question : clip.coachQuestion
+        let moment = clip.moment(near: time)
+        let fallback = (moment?.coachQuestion.isEmpty ?? true) ? (moment?.topic ?? .none).question : moment?.coachQuestion ?? ""
         var text = """
         你是青少年冰球教练。用简短中文回答，区分画面证据和推测。\(match.demo ? "本次为虚构战术演示。" : "")
         球员为\(match.color.rawValue)队服，\(match.number) 号。位置及教练分工为\(role.isEmpty ? "未知" : role)。
         \(task)
         \(context.isEmpty ? fallback : context)
         """
-        if !isTech, !clip.childChoice.isEmpty { text += "\n孩子最初的选择是" + clip.childChoice }
+        if !isTech, let choice = moment?.childChoice, !choice.isEmpty { text += "\n孩子最初的选择是" + choice }
+        if !match.goal.isEmpty { text += "\n本场练习目标是" + match.goal.label + "。" }
         prompt = PromptDraft(match: match.id, clip: clip.id, time: time, title: title, text: text,
                              images: images ?? [], movie: isTech ? nil : match.playbackSource(clip)?.url,
-                             start: clip.start, tactical: focus, technique: isTech)
+                             start: clip.start, tactical: focus, technique: isTech, moment: moment?.id)
     }
 
     /// A route and its explanation share an identifier. Neither replaces the
@@ -536,7 +634,7 @@ final class LibraryStore: ObservableObject {
             throw LocalError("当前片段已更改，无法把回答写入此处。")
         }
         let note = AnalysisNote(id: turn.id, time: draft.time, module: draft.title, model: model,
-                                question: turn.question, reply: turn.reply)
+                                question: turn.question, reply: turn.reply, moment: draft.moment)
         edit(draft.match, draft.clip) { clip in
             clip.notes.insert(note, at: 0)
             if let advice = turn.advice {

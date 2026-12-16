@@ -18,7 +18,7 @@ struct GameLibrary: View {
                     VStack(alignment:.leading,spacing:14) {
                         Label("DAVID    /    VIDEO REVIEW",systemImage:"figure.ice.hockey").font(.system(size:11,weight:.bold,design:.rounded)).tracking(1.7).foregroundStyle(.mint)
                         Text("从整场录像看每一次上冰").font(.system(size:28,weight:.bold))
-                        Text("拖入整场或分节录像，按队服和背号查找球员。\n逐帧看动作，在白板上试一条新的路线。").lineSpacing(5).foregroundStyle(.white.opacity(0.8))
+                        Text("拖入比赛或训练录像，按队服和背号查找球员。\n标记关键时刻，定下一件事，下次检验有没有做到。").lineSpacing(5).foregroundStyle(.white.opacity(0.8))
                         HStack(spacing:14) {
                             Button { store.newGame() } label: { Label("导入录像",systemImage:"plus").fontWeight(.medium) }
                                 .buttonStyle(.borderedProminent).tint(.rinkAccent)
@@ -28,16 +28,16 @@ struct GameLibrary: View {
                 }.frame(height:260).environment(\.colorScheme,.dark)
                 if store.archive.matches.isEmpty {
                     HStack(alignment:.top,spacing:28) {
-                        hint("01","识别与剪辑","输入球队、背号和队服颜色。逐段确认，漏掉的回合可手动框选补入。")
-                        hint("02","暂停与推演","停在做决定前，先让孩子选路线。再比较实际滑行和另一种选择。")
-                        hint("03","技术与成长","对齐两场比赛或教练示范，在同一个动作阶段看差别，写下下场想试的动作。")
+                        hint("01","导入与核验","导入比赛或训练录像，带入上次定下的目标。识别后逐段核验是不是孩子本人。")
+                        hint("02","标记观察点","停在做决定或做动作的时刻，先让孩子说，再看教练和 AI 的意见，写下一句结论。")
+                        hint("03","检验目标","把结论设为下次目标。下一场在同主题的观察点上判断做没做到，成长档案统计达成情况。")
                     }.padding(.horizontal,8).padding(.top,10)
                 } else {
                     HStack {
-                        Text("我的比赛").font(.title2.bold())
+                        Text("比赛与训练").font(.title2.bold())
                         Text("\(filtered.count)").foregroundStyle(.secondary).monospacedDigit()
                         Spacer()
-                        TextField("搜索比赛、球员或日期",text:$query).textFieldStyle(.roundedBorder).frame(width:220)
+                        TextField("搜索名称、球员或日期",text:$query).textFieldStyle(.roundedBorder).frame(width:220)
                     }
                     LazyVGrid(columns:[GridItem(.adaptive(minimum:345,maximum:590),spacing:16)],spacing:16) {
                         ForEach(filtered) { g in
@@ -52,13 +52,13 @@ struct GameLibrary: View {
                                         VStack(alignment:.leading,spacing:7) {
                                             Text(g.name).font(.headline).lineLimit(1)
                                             Text(g.identity).foregroundStyle(.secondary).lineLimit(1)
-                                            Text("\(shortDate(g.date))  ·  \(g.kept.count) 段已确认").font(.caption).foregroundStyle(.secondary)
+                                            Text("\(g.kind.rawValue)  ·  \(shortDate(g.date))  ·  \(g.kept.count) 段本人 · \(g.moments.count) 个观察点").font(.caption).foregroundStyle(.secondary)
                                         }
                                         Spacer(minLength:1)
                                     }.contentShape(Rectangle())
                                 }.buttonStyle(.plain)
                                 Menu {
-                                    Button("编辑比赛与录像…") { store.choose(g); store.editor = MatchDraft(value:g,urls:[],editing:true) }
+                                    Button("编辑信息与录像…") { store.choose(g); store.editor = MatchDraft(value:g,urls:[],editing:true) }
                                     Button("从资料库移除…",role:.destructive) { remove = g }
                                 } label:{ Image(systemName:"ellipsis.circle") }
                                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(store.busy != nil)

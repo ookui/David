@@ -1,98 +1,201 @@
 import SwiftUI
 
+/// The player's record across games and practices: the next goal, how each
+/// session's goal went, and every moment with its conclusion.
 struct GrowthView: View {
     @EnvironmentObject var store:LibraryStore
-    @Binding var game:Match
+    @UIState var chosen:UUID?
     @UIState var topic:Topic?
+    @UIState var kind:SessionKind?
     @UIState var filter = 0
-    var matches:[Match] {
-        store.archive.matches.filter { $0.samePlayer(as:game) }.sorted { $0.date > $1.date }
+    @UIState var renaming = false
+    @UIState var newName = ""
+    var players:[Player] {
+        store.archive.players.filter { p in store.archive.matches.contains { $0.playerID == p.id } }
+    }
+    var playerID:UUID? {
+        if let chosen, players.contains(where: { $0.id == chosen }) { return chosen }
+        if let id = store.current?.playerID { return id }
+        return store.current?.demo == true ? nil : players.first?.id
+    }
+    var player:Player? { store.archive.player(playerID) }
+    var sessions:[Match] {
+        let all: [Match]
+        if let id = playerID { all = store.archive.sessions(of:id) }
+        else if let g = store.current { all = store.archive.matches.filter { $0.samePlayer(as:g) }.sorted { $0.date > $1.date } }
+        else { all = [] }
+        return all.filter { kind == nil || $0.kind == kind }
+    }
+    var items:[(game:Match,clip:Highlight,moment:Moment)] {
+        sessions.flatMap { g in g.moments.map { (g,$0.clip,$0.moment) } }
+            .filter { topic == nil || $0.moment.topic == topic }
     }
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:20) {
-                HStack {
-                    VStack(alignment:.leading,spacing:5) {
-                        Text(game.identity).font(.title.bold())
-                        Text("共 \(matches.count) 场 · 按球员名称关联，姓名为空时按球队与背号关联").foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Picker("主题",selection:$topic) {
-                        Text("全部主题").tag(nil as Topic?)
-                        ForEach(Topic.allCases,id:\.self) { t in Text(t.rawValue).tag(Optional(t)) }
-                    }.frame(maxWidth:220)
-                }
-                VStack(alignment:.leading,spacing:10) {
-                    Label("下一场只试一件事",systemImage:"target").font(.headline)
-                    TextField("例如 队友控稳球，我先看传球线上有没有人。",text:$game.focus,axis:.vertical)
-                        .textFieldStyle(.roundedBorder).font(.title3)
-                    if let last = matches.first(where: { $0.date < game.date && !$0.focus.isEmpty }) {
-                        Text("上次目标 · \(last.name)    \(last.focus)").foregroundStyle(.secondary)
-                    }
-                }.padding(18).background(Color.rinkAccent.opacity(0.1),in:RoundedRectangle(cornerRadius:14))
-                let verified = game.kept.filter { $0.topic == .support && $0.opportunity }
-                HStack(spacing:14) {
-                    metric("接应机会",verified.count,1)
-                    metric("滑出空当",verified.filter(\.action).count,2)
-                    metric("接到球",verified.filter(\.received).count,3)
-                    metric("画面不清",game.clips.filter { $0.status == .unclear }.count,4)
-                }
-                Text("以上为本场人工标记的回合数，每段计一次。接应统计只含已确认的无球接应机会。点击数字筛选，再次点击恢复。")
-                    .font(.callout).foregroundStyle(.secondary)
+                header
+                if let player { nextGoal(player) }
+                goals
+                metrics
                 Divider()
                 HStack {
-                    Text(filter == 0 ? "跨场回看" : "本场回合").font(.title2.bold())
+                    Text("观察点").font(.title2.bold())
                     Spacer()
-                    if filter != 0 || topic != nil { Button("清除筛选") { filter = 0; topic = nil } }
+                    if filter != 0 || topic != nil || kind != nil { Button("清除筛选") { filter = 0; topic = nil; kind = nil } }
                 }
-                ForEach(matches) { g in
-                    let rows = g.timeline.filter { selected($0,gameID:g.id) }
+                ForEach(sessions) { g in
+                    let rows = items.filter { $0.game.id == g.id && selected($0.moment) }
                     if !rows.isEmpty {
                         VStack(alignment:.leading,spacing:12) {
-                            Text("\(shortDate(g.date))    \(g.name)").font(.headline)
-                            if !g.focus.isEmpty { Text("练习目标    " + g.focus).foregroundStyle(.secondary) }
-                            ForEach(rows) { c in
-                                HStack(alignment:.center,spacing:13) {
-                                    if let movie = g.playbackSource(c) {
-                                        Poster(url:movie.url,seconds:c.keyTime).frame(width:106,height:62).clipShape(RoundedRectangle(cornerRadius:8))
-                                    }
-                                    VStack(alignment:.leading,spacing:4) {
-                                        Text("\(c.favorite ? "★  " : "")\(c.topic.rawValue) · \(c.range) · \(c.status.rawValue)").fontWeight(.medium)
-                                        if !c.childChoice.isEmpty { Text("我的选择    " + c.childChoice) }
-                                        if !c.coachQuestion.isEmpty { Text("问题    " + c.coachQuestion) }
-                                        if !c.coachReply.isEmpty { Text("教练    " + c.coachReply).foregroundStyle(Color.rinkAccent) }
-                                        if !c.technique.notes.isEmpty { Text("\(c.technique.focus)    \(c.technique.notes)") }
-                                        if let speed = c.technique.speed { Text(String(format:"区间平均速度    %.2f m/s",speed)) }
-                                    }.textSelection(.enabled)
-                                    Spacer()
-                                    if let other = comparison(g,c) {
-                                        Button("同类对照") {
-                                            store.edit(g.id,c.id) { $0.technique.chooseReference(other.id.uuidString) }
-                                            store.open(g,c,.technique)
-                                        }.help("与另一场同主题的已确认片段并排回放")
-                                    }
-                                    Button("回看") { store.open(g,c) }
-                                }
-                                Divider()
+                            HStack {
+                                Text("\(shortDate(g.date))    \(g.name)").font(.headline)
+                                Text(g.kind.rawValue).font(.caption).padding(.horizontal,6).padding(.vertical,2)
+                                    .background(Color.rinkAccent.opacity(0.12),in:Capsule())
                             }
+                            if !g.goal.isEmpty { Text("本场目标    " + g.goal.label).foregroundStyle(.secondary) }
+                            ForEach(rows,id:\.moment.id) { row in momentRow(row.game,row.clip,row.moment); Divider() }
                         }.padding(16).background(.background,in:RoundedRectangle(cornerRadius:14))
                     }
                 }
-                if !matches.contains(where:{ g in g.clips.contains { selected($0,gameID:g.id) } }) {
-                    Text("没有符合条件的回合。可在个人回放中确认片段、选择主题并记录孩子的选择。").foregroundStyle(.secondary)
+                if !items.contains(where:{ selected($0.moment) }) {
+                    Text("没有符合条件的观察点。在片段复盘中播放到关键时刻，点“添加观察点”，选好主题并记录孩子的回答。").foregroundStyle(.secondary)
                 }
             }.padding(26).frame(maxWidth:1240)
-        }.onChange(of:topic) { _,_ in filter = 0 }
+        }
+        .onChange(of:topic) { _,_ in filter = 0 }
     }
-    func selected(_ c:Highlight,gameID:UUID) -> Bool {
-        if filter == 0 { return [.kept,.unclear].contains(c.status) && (topic == nil || topic == c.topic) }
-        if gameID != game.id { return false }
-        if filter == 4 { return c.status == .unclear }
-        return c.status == .kept && c.topic == .support && c.opportunity && (filter == 1 || (filter == 2 && c.action) || (filter == 3 && c.received))
+    var header: some View {
+        HStack(alignment:.firstTextBaseline) {
+            VStack(alignment:.leading,spacing:5) {
+                HStack(spacing:10) {
+                    if players.count > 1 {
+                        Picker("球员",selection:Binding<UUID?>(get:{ playerID },set:{ chosen = $0 })) {
+                            ForEach(players) { Text($0.name).tag(Optional($0.id)) }
+                        }.labelsHidden().frame(maxWidth:220)
+                    } else {
+                        Text(player?.name ?? store.current?.identity ?? "成长档案").font(.title.bold())
+                    }
+                    if let player {
+                        Button("重命名…") { newName = player.name; renaming = true }.buttonStyle(.link)
+                            .popover(isPresented:$renaming) {
+                                HStack {
+                                    TextField("球员名称",text:$newName).frame(width:200).onSubmit(rename)
+                                    Button("保存",action:rename)
+                                }.padding()
+                            }
+                    }
+                }
+                let games = sessions.filter { $0.kind == .game }.count
+                Text("比赛 \(games) 场 · 训练 \(sessions.count - games) 次 · 观察点 \(items.count) 个").foregroundStyle(.secondary)
+            }
+            Spacer()
+            Picker("类型",selection:$kind) {
+                Text("比赛与训练").tag(nil as SessionKind?)
+                ForEach(SessionKind.allCases,id:\.self) { Text($0.rawValue).tag(Optional($0)) }
+            }.frame(maxWidth:160)
+            TopicPicker(title:"全部主题",topic:$topic).frame(maxWidth:200)
+        }
     }
-    func comparison(_ g:Match,_ c:Highlight) -> Highlight? {
-        guard c.topic != .none, c.status == .kept else { return nil }
-        return matches.filter { $0.id != g.id }.flatMap(\.kept).first(where: { $0.topic == c.topic })
+    func rename() {
+        if let id = playerID { store.renamePlayer(id,to:newName) }
+        renaming = false
+    }
+    func nextGoal(_ player:Player) -> some View {
+        let goal = Binding<Goal>(get:{ store.archive.player(player.id)?.nextGoal ?? Goal() },
+                                 set:{ store.setNextGoal($0,for:player.id) })
+        return VStack(alignment:.leading,spacing:10) {
+            Label("下次只试一件事",systemImage:"target").font(.headline)
+            HStack(alignment:.top) {
+                TopicPicker(title:"选择主题",topic:Binding(get:{ goal.wrappedValue.topic == .none ? nil : goal.wrappedValue.topic },
+                                                       set:{ goal.wrappedValue.topic = $0 ?? .none })).frame(width:190)
+                TextField("判据，例如 队友控稳球时，先抬头看传球线上有没有人。",text:goal.criterion,axis:.vertical)
+                    .textFieldStyle(.roundedBorder).font(.title3)
+            }
+            Text("导入这名球员的下一段比赛或训练录像时，自动设为那一场的目标。复盘时在同主题的观察点上选“做到了 / 没做到”，下面会统计达成情况。")
+                .font(.callout).foregroundStyle(.secondary)
+        }.padding(18).background(Color.rinkAccent.opacity(0.1),in:RoundedRectangle(cornerRadius:14))
+    }
+    @ViewBuilder var goals: some View {
+        let rows = sessions.filter { !$0.goal.isEmpty }
+        if !rows.isEmpty {
+            VStack(alignment:.leading,spacing:10) {
+                Text("目标检验").font(.title2.bold())
+                Grid(alignment:.leading,horizontalSpacing:18,verticalSpacing:9) {
+                    ForEach(rows) { g in
+                        GridRow {
+                            Text(shortDate(g.date)).monospacedDigit().foregroundStyle(.secondary)
+                            Text(g.name).lineLimit(1)
+                            Text(g.goal.label).lineLimit(2)
+                            if let p = g.goalProgress {
+                                Text(p.label).fontWeight(.medium).foregroundStyle(p.judged == 0 ? Color.secondary : Color.rinkAccent)
+                            } else {
+                                Text("未选主题，无法统计").foregroundStyle(.secondary)
+                            }
+                            Button("编辑") { store.choose(g); store.editor = MatchDraft(value:g,urls:[],editing:true) }
+                                .buttonStyle(.link).disabled(store.busy != nil)
+                        }
+                    }
+                }.padding(16).background(.background,in:RoundedRectangle(cornerRadius:14))
+            }
+        }
+    }
+    var metrics: some View {
+        let all = items.map(\.moment)
+        return VStack(alignment:.leading,spacing:8) {
+            HStack(spacing:14) {
+                metric("观察点",all.count,1)
+                metric("做到了",all.filter { $0.outcome == .done }.count,2)
+                metric("没做到",all.filter { $0.outcome == .missed }.count,3)
+                metric("已有结论",all.filter { !$0.conclusion.isEmpty }.count,4)
+            }
+            Text((topic.map { "主题“\($0.rawValue)”下" } ?? "全部主题") + "的人工判断，每个观察点计一次。点击数字筛选，再次点击恢复。")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+    func selected(_ m:Moment) -> Bool {
+        switch filter {
+        case 2: return m.outcome == .done
+        case 3: return m.outcome == .missed
+        case 4: return !m.conclusion.isEmpty
+        default: return true
+        }
+    }
+    func momentRow(_ g:Match,_ c:Highlight,_ m:Moment) -> some View {
+        HStack(alignment:.center,spacing:13) {
+            if let movie = g.playbackSource(c) {
+                Poster(url:movie.url,seconds:m.time).frame(width:106,height:62).clipShape(RoundedRectangle(cornerRadius:8))
+            }
+            VStack(alignment:.leading,spacing:4) {
+                HStack(spacing:8) {
+                    Text("\(c.favorite ? "★  " : "")\(m.topic.label) · \(clock(m.time))").fontWeight(.medium)
+                    if let o = m.outcome { Text(o.rawValue).font(.caption).foregroundStyle(o == .done ? Color.teal : Color.orange) }
+                    if c.status != .kept { Text(c.status.rawValue).font(.caption).foregroundStyle(.secondary) }
+                }
+                if !m.childChoice.isEmpty { Text("孩子    " + m.childChoice) }
+                if !m.coachQuestion.isEmpty { Text("问题    " + m.coachQuestion) }
+                if !m.coachReply.isEmpty { Text("教练    " + m.coachReply) }
+                let ai = c.notes.filter { $0.moment == m.id }.count
+                if ai > 0 { Text("AI 回答 \(ai) 条").font(.caption).foregroundStyle(.secondary) }
+                if !m.conclusion.isEmpty { Text("结论    " + m.conclusion).fontWeight(.medium).foregroundStyle(Color.rinkAccent) }
+                if m.topic.kind == .technique, let speed = c.technique.speed { Text(String(format:"区间平均速度    %.2f m/s",speed)) }
+            }.textSelection(.enabled)
+            Spacer()
+            if let other = comparison(g,c,m) {
+                Button("同类对照") {
+                    store.edit(g.id,c.id) {
+                        $0.technique.chooseReference(other.id.uuidString)
+                        $0.technique.focus = m.topic.rawValue
+                    }
+                    store.open(g,c,.technique,moment:m)
+                }.help("与另一次同一技术项的片段并排回放")
+            }
+            Button("回看") { store.open(g,c,.review,moment:m) }
+        }
+    }
+    /// Side-by-side comparison measures technique. Tactical moments are compared by watching them.
+    func comparison(_ g:Match,_ c:Highlight,_ m:Moment) -> Highlight? {
+        guard m.topic.kind == .technique, c.status == .kept else { return nil }
+        return sessions.filter { $0.id != g.id }.flatMap(\.kept).first { $0.topics.contains(m.topic) }
     }
     func metric(_ name:String,_ value:Int,_ index:Int) -> some View {
         Button { filter = filter == index ? 0 : index } label:{
@@ -103,5 +206,19 @@ struct GrowthView: View {
                 .background(.background,in:RoundedRectangle(cornerRadius:12))
                 .overlay(RoundedRectangle(cornerRadius:12).stroke(filter == index ? Color.rinkAccent : .clear,lineWidth:2))
         }.buttonStyle(.plain)
+    }
+}
+
+/// Topic menu grouped into tactics and technique.
+struct TopicPicker: View {
+    let title: String
+    @Binding var topic: Topic?
+    var body: some View {
+        Picker("主题",selection:$topic) {
+            Text(title).tag(nil as Topic?)
+            ForEach(TopicKind.allCases,id:\.self) { kind in
+                Section(kind.rawValue) { ForEach(kind.topics,id:\.self) { Text($0.rawValue).tag(Optional($0)) } }
+            }
+        }.labelsHidden()
     }
 }

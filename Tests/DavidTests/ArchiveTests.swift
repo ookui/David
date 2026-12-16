@@ -11,11 +11,11 @@ struct ArchiveTests {
         var g = Match(name:"测试",number:"88",movies:[a,b])
         g.clips = [Highlight(sourceID:b.id,start:2,end:9,status:.kept),Highlight(sourceID:a.id,start:5,end:12,status:.kept),
                    Highlight(sourceID:a.id,start:10,end:17,status:.kept),Highlight(sourceID:a.id,start:18,end:21)]
-        g.clips[0].coachReply = "看传球线"
+        g.clips[0].moments = [Moment(time:4,coachReply:"看传球线")]
         g.clips[0].board.actual.arrows = [RinkArrow(time:3,path:[.zero,CGPoint(x:0.2,y:0.6)],pass:true)]
         try Archive(matches:[g]).write(file)
         let copy = try #require(Archive.read(file).matches.first)
-        #expect(copy.clips.first?.coachReply == "看传球线")
+        #expect(copy.clips.first?.moments.first?.coachReply == "看传球线")
         #expect(copy.clips[0].board == g.clips[0].board)
         let cuts = copy.reel(copy.kept)
         #expect(cuts.count == 2)
@@ -61,11 +61,11 @@ struct ArchiveTests {
         defer { try? files.removeItem(at: root) }
         let old = root.appendingPathComponent("old/matches.json")
         let current = root.appendingPathComponent("David/matches.json")
-        try Archive(version: 2).write(old)
+        try Archive(version: 99).write(old)
         #expect(throws: LocalError.self) { try Archive.read(current, migratingFrom: old) }
         #expect(!files.fileExists(atPath: current.path))
         try Archive(matches: [Match(number: "88")]).write(old)
-        try Archive(version: 2).write(current)
+        try Archive(version: 99).write(current)
         let bytes = try Data(contentsOf: current)
         #expect(throws: LocalError.self) { try Archive.read(current, migratingFrom: old) }
         #expect(try Data(contentsOf: current) == bytes)

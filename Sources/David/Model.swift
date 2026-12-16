@@ -3,12 +3,21 @@ import AVFoundation
 import UniformTypeIdentifiers
 
 enum SectionID: String, CaseIterable, Identifiable {
-    case library = "比赛资料库", source = "识别与剪辑", review = "个人回放", track = "运动轨迹"
-    case rink = "同步战术白板", simulate = "战术推演", coach = "AI 战术复盘", technique = "个人技术分析", growth = "成长档案"
+    case library = "资料库", growth = "成长档案", source = "原片与识别"
+    case review = "核验与剪辑", track = "轨迹修正", rink = "实况白板", simulate = "战术推演", coach = "AI 分段复盘", technique = "技术分析"
     var id: Self { self }
+    /// Top-level entries. Every clip page is reached through “片段复盘”.
+    static let sidebarItems: [SectionID] = [.library, .growth, .source, .review]
+    static let tactics: [SectionID] = [.rink, .simulate, .coach]
+    var isClipPage: Bool { ![.library, .growth, .source].contains(self) }
+    var isTactics: Bool { SectionID.tactics.contains(self) }
+    var sidebar: SectionID { isClipPage ? .review : self }
+    var sidebarTitle: String { self == .review ? "片段复盘" : rawValue }
+    var title: String { isClipPage ? "片段复盘 · " + rawValue : rawValue }
     var icon: String {
         switch self {
         case .library: return "rectangle.stack.fill"
+        case .growth: return "chart.xyaxis.line"
         case .source: return "viewfinder"
         case .review: return "play.rectangle.fill"
         case .track: return "point.topleft.down.to.point.bottomright.curvepath"
@@ -16,7 +25,19 @@ enum SectionID: String, CaseIterable, Identifiable {
         case .simulate: return "arrow.triangle.branch"
         case .coach: return "sparkles"
         case .technique: return "figure.ice.hockey"
-        case .growth: return "chart.xyaxis.line"
+        }
+    }
+}
+/// Page tabs inside the clip workspace.
+enum ClipTab: String, CaseIterable, Identifiable {
+    case verify = "核验与观察", track = "轨迹修正", tactics = "战术复盘", technique = "技术分析"
+    var id: Self { self }
+    init(_ section: SectionID) {
+        switch section {
+        case .track: self = .track
+        case .rink, .simulate, .coach: self = .tactics
+        case .technique: self = .technique
+        default: self = .verify
         }
     }
 }
@@ -54,8 +75,18 @@ struct MovieSource: Codable, Identifiable {
         return Self(url: url, duration: length, label: label)
     }
 }
+/// Identity check only: is the tracked skater really our player in this clip?
+/// Whether a clip is worth reviewing is expressed by `favorite` and its moments.
 enum ReviewStatus: String, Codable, CaseIterable {
-    case pending = "待确认", kept = "已确认", unclear = "画面不清", excluded = "已排除"
+    case pending = "待核验", kept = "是本人", unclear = "看不清", excluded = "非本人"
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        let legacy: [String: ReviewStatus] = ["待确认": .pending, "已确认": .kept, "画面不清": .unclear, "已排除": .excluded]
+        guard let value = Self(rawValue: raw) ?? legacy[raw] else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "未知的核验状态 \(raw)"))
+        }
+        self = value
+    }
     var color: Color {
         switch self {
         case .pending: return .orange
@@ -65,8 +96,32 @@ enum ReviewStatus: String, Codable, CaseIterable {
         }
     }
 }
+enum TopicKind: String, CaseIterable {
+    case tactic = "战术", technique = "技术"
+    var topics: [Topic] { self == .tactic ? Topic.tactics : Topic.techniques }
+}
+/// One taxonomy for both tactical decisions and skating technique. Technique
+/// topics share their raw values with `TechniqueFocus`.
 enum Topic: String, Codable, CaseIterable {
-    case none = "未分类", support = "无球接应", again = "传球后再接应", recover = "丢球后回防", turn = "接球与转身", skate = "滑行与变向", shoot = "控球与传射"
+    case none = "未分类"
+    case support = "无球接应", again = "传球后再接应", recover = "丢球后回防", turn = "接球与转身"
+    case speed = "滑行速度", posture = "滑行姿态", power = "发力协调", edges = "转向技术", puck = "控球技术", shot = "传射技术"
+    static let tactics: [Topic] = [.support, .again, .recover, .turn]
+    static let techniques: [Topic] = [.speed, .posture, .power, .edges, .puck, .shot]
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        let legacy: [String: Topic] = ["滑行与变向": .edges, "控球与传射": .puck]
+        self = Self(rawValue: raw) ?? legacy[raw] ?? .none
+    }
+    var kind: TopicKind? {
+        switch self {
+        case .none: return nil
+        case .support, .again, .recover, .turn: return .tactic
+        default: return .technique
+        }
+    }
+    var technique: TechniqueFocus? { TechniqueFocus(rawValue: rawValue) }
+    var label: String { kind.map { "\($0.rawValue) · \(rawValue)" } ?? rawValue }
     var question: String {
         switch self {
         case .none: return "暂停在做决定的这一刻，你看到了什么？"
@@ -74,10 +129,50 @@ enum Topic: String, Codable, CaseIterable {
         case .again: return "传球后，哪里能让队友把球再传回来？"
         case .recover: return "对手刚拿到球，按教练的分工，你先回到哪里？"
         case .turn: return "第一次碰球前，你准备往哪一边转身？"
-        case .skate: return "变向前，重心和冰刀的位置发生了什么变化？"
-        case .shoot: return "这一刻传球和射门分别需要什么条件？"
+        case .speed: return "这一段你觉得哪一步最快，哪一步慢了下来？"
+        case .posture: return "滑行时膝盖弯得够不够？上身有没有站得太直？"
+        case .power: return "蹬冰时腿有没有完全伸直再收回来？"
+        case .edges: return "转弯时你先看哪里？重心在哪只脚上？"
+        case .puck: return "带球时你的眼睛在看球，还是在看场上？"
+        case .shot: return "传球或射门之前，你的重心在哪只脚上？"
         }
     }
+}
+enum MomentOutcome: String, Codable, CaseIterable {
+    case done = "做到了", missed = "没做到"
+}
+/// A single decision or technique observation inside a clip. One clip may hold
+/// several; the child's answer, coach feedback and the adopted conclusion live here.
+struct Moment: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var time: Double
+    var topic: Topic = .none
+    var childChoice = ""
+    var coachQuestion = ""
+    var coachReply = ""
+    var conclusion = ""
+    var outcome: MomentOutcome? = nil
+    var hasContent: Bool {
+        topic != .none || outcome != nil || ![childChoice, coachQuestion, coachReply, conclusion].allSatisfy { $0.isEmpty }
+    }
+}
+struct Goal: Codable, Equatable {
+    var topic: Topic = .none
+    var criterion = ""
+    var isEmpty: Bool { topic == .none && criterion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var label: String {
+        let text = criterion.trimmingCharacters(in: .whitespacesAndNewlines)
+        if topic == .none { return text }
+        return text.isEmpty ? topic.rawValue : "\(topic.rawValue) · \(text)"
+    }
+}
+enum SessionKind: String, Codable, CaseIterable {
+    case game = "比赛", practice = "训练"
+}
+struct Player: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var name: String
+    var nextGoal: Goal? = nil
 }
 struct AnalysisNote: Codable, Identifiable {
     var id = UUID()
@@ -87,6 +182,7 @@ struct AnalysisNote: Codable, Identifiable {
     var model: String
     var question: String
     var reply: String
+    var moment: UUID? = nil
 }
 struct Highlight: Codable, Identifiable {
     var id = UUID()
@@ -97,14 +193,8 @@ struct Highlight: Codable, Identifiable {
     var confidence: Double?
     var status: ReviewStatus = .pending
     var favorite = false
-    var topic: Topic = .none
     var role = ""
-    var childChoice = ""
-    var coachQuestion = ""
-    var coachReply = ""
-    var opportunity = false
-    var action = false
-    var received = false
+    var moments: [Moment] = []
     var ink: [VideoStroke] = []
     var board = RinkBoard()
     var technique = TechniqueRecord()
@@ -114,33 +204,134 @@ struct Highlight: Codable, Identifiable {
     var analysis: AnalysisMedia? = nil
     var length: Double { end - start }
     var range: String { "\(clock(start)) – \(clock(end))" }
-    var keyTime: Double { min(end, max(start, decision ?? boxes.first(where: { $0.numberSeen })?.time ?? boxes.first?.time ?? (start+end)/2)) }
+    var keyTime: Double { min(end, max(start, decision ?? moments.first?.time ?? boxes.first(where: { $0.numberSeen })?.time ?? boxes.first?.time ?? (start+end)/2)) }
+    var topics: [Topic] {
+        var seen: [Topic] = []
+        for t in moments.map(\.topic) where t != .none && !seen.contains(t) { seen.append(t) }
+        return seen
+    }
+    var topicLabel: String { topics.isEmpty ? (moments.isEmpty ? "未标记" : Topic.none.rawValue) : topics.map(\.rawValue).joined(separator: "、") }
+    func moment(near time: Double, within limit: Double = 1.5) -> Moment? {
+        moments.filter { abs($0.time - time) <= limit }.min { abs($0.time - time) < abs($1.time - time) }
+    }
     func target(at time: Double) -> CGPoint? {
         guard let rect = ReviewTrack(boxes: boxes).rect(at: time) else { return nil }
         return CGPoint(x: rect.midX, y: rect.midY)
     }
 }
+extension Highlight {
+    private enum Key: String, CodingKey {
+        case id, sourceID, start, end, boxes, confidence, status, favorite, role, moments, ink, board, technique, notes, decision, modified, analysis
+        case topic, childChoice, coachQuestion, coachReply, opportunity, action, received
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        self.init(sourceID: try c.decode(UUID.self, forKey: .sourceID),
+                  start: try c.decode(Double.self, forKey: .start), end: try c.decode(Double.self, forKey: .end))
+        id = try c.decode(UUID.self, forKey: .id)
+        boxes = try c.decodeIfPresent([PlayerBox].self, forKey: .boxes) ?? []
+        confidence = try c.decodeIfPresent(Double.self, forKey: .confidence)
+        status = try c.decodeIfPresent(ReviewStatus.self, forKey: .status) ?? .pending
+        favorite = try c.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
+        ink = try c.decodeIfPresent([VideoStroke].self, forKey: .ink) ?? []
+        board = try c.decodeIfPresent(RinkBoard.self, forKey: .board) ?? RinkBoard()
+        technique = try c.decodeIfPresent(TechniqueRecord.self, forKey: .technique) ?? TechniqueRecord()
+        notes = try c.decodeIfPresent([AnalysisNote].self, forKey: .notes) ?? []
+        decision = try c.decodeIfPresent(Double.self, forKey: .decision)
+        modified = try c.decodeIfPresent(Bool.self, forKey: .modified) ?? false
+        analysis = try c.decodeIfPresent(AnalysisMedia.self, forKey: .analysis)
+        if let saved = try c.decodeIfPresent([Moment].self, forKey: .moments) {
+            moments = saved
+        } else {
+            // Version 1 kept one topic and one set of notes per clip. Move them
+            // into a single moment at the clip's decision time.
+            var legacy = Moment(time: 0)
+            legacy.topic = try c.decodeIfPresent(Topic.self, forKey: .topic) ?? .none
+            legacy.childChoice = try c.decodeIfPresent(String.self, forKey: .childChoice) ?? ""
+            legacy.coachQuestion = try c.decodeIfPresent(String.self, forKey: .coachQuestion) ?? ""
+            legacy.coachReply = try c.decodeIfPresent(String.self, forKey: .coachReply) ?? ""
+            let opportunity = try c.decodeIfPresent(Bool.self, forKey: .opportunity) ?? false
+            if opportunity {
+                let action = try c.decodeIfPresent(Bool.self, forKey: .action) ?? false
+                let received = try c.decodeIfPresent(Bool.self, forKey: .received) ?? false
+                legacy.outcome = action ? .done : .missed
+                if received { legacy.conclusion = "接到球" }
+            }
+            if legacy.hasContent {
+                legacy.time = keyTime
+                moments = [legacy]
+            }
+        }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(sourceID, forKey: .sourceID)
+        try c.encode(start, forKey: .start)
+        try c.encode(end, forKey: .end)
+        try c.encode(boxes, forKey: .boxes)
+        try c.encodeIfPresent(confidence, forKey: .confidence)
+        try c.encode(status, forKey: .status)
+        try c.encode(favorite, forKey: .favorite)
+        try c.encode(role, forKey: .role)
+        try c.encode(moments, forKey: .moments)
+        try c.encode(ink, forKey: .ink)
+        try c.encode(board, forKey: .board)
+        try c.encode(technique, forKey: .technique)
+        try c.encode(notes, forKey: .notes)
+        try c.encodeIfPresent(decision, forKey: .decision)
+        try c.encode(modified, forKey: .modified)
+        try c.encodeIfPresent(analysis, forKey: .analysis)
+    }
+}
+struct GoalProgress: Equatable {
+    var done = 0
+    var missed = 0
+    var judged: Int { done + missed }
+    var label: String { judged == 0 ? "尚未判断" : "做到 \(done) / \(judged)" }
+}
 struct Match: Codable, Identifiable {
     var id = UUID()
     var name = ""
     var date = Date()
+    var kind: SessionKind = .game
+    var playerID: UUID? = nil
     var player = ""
     var team = ""
     var number = ""
     var color: JerseyColor = .any
     var role = ""
-    var focus = ""
+    var goal = Goal()
     var demo = false
     var movies: [MovieSource] = []
     var clips: [Highlight] = []
-    var identity: String { [team, color == .any ? "" : color.rawValue, "#" + number, player].filter { !$0.isEmpty }.joined(separator: " · ") }
+    var identity: String { [team, color == .any ? "" : color.rawValue, number.isEmpty ? "" : "#" + number, player].filter { !$0.isEmpty }.joined(separator: " · ") }
     func source(_ id: UUID) -> MovieSource? { movies.first { $0.id == id } }
     var timeline: [Highlight] {
         let order = Dictionary(uniqueKeysWithValues: movies.enumerated().map { ($0.element.id, $0.offset) })
         return clips.sorted { (order[$0.sourceID] ?? 0, $0.start) < (order[$1.sourceID] ?? 0, $1.start) }
     }
     var kept: [Highlight] { timeline.filter { $0.status == .kept } }
+    /// Moments that belong to our player: clips marked as someone else are left out.
+    var moments: [(clip: Highlight, moment: Moment)] {
+        timeline.filter { $0.status != .excluded }.flatMap { c in c.moments.sorted { $0.time < $1.time }.map { (c, $0) } }
+    }
+    func progress(on topic: Topic) -> GoalProgress {
+        var result = GoalProgress()
+        for item in moments where item.moment.topic == topic {
+            if item.moment.outcome == .done { result.done += 1 }
+            if item.moment.outcome == .missed { result.missed += 1 }
+        }
+        return result
+    }
+    var goalProgress: GoalProgress? { goal.topic == .none ? nil : progress(on: goal.topic) }
     func samePlayer(as other: Match) -> Bool {
+        guard demo == other.demo else { return false }
+        if let a = playerID, let b = other.playerID { return a == b }
+        return legacySamePlayer(as: other)
+    }
+    func legacySamePlayer(as other: Match) -> Bool {
         guard demo == other.demo else { return false }
         if !player.isEmpty || !other.player.isEmpty { return player == other.player }
         return team == other.team && number == other.number
@@ -238,15 +429,110 @@ struct Match: Codable, Identifiable {
     func comparisonClips() -> [TechniqueClip] {
         kept.compactMap { c in
             guard let m = playbackSource(c), FileManager.default.fileExists(atPath: m.url.path) else { return nil }
-            return TechniqueClip(id: c.id.uuidString, title: "\(shortDate(date))  \(name) · \(m.label) \(clock(c.start))  \(c.topic.rawValue)", url: m.url, start: c.start, end: c.end, boxes: c.boxes, number: number)
+            return TechniqueClip(id: c.id.uuidString, title: "\(shortDate(date))  \(name) · \(m.label) \(clock(c.start))  \(c.topicLabel)", url: m.url, start: c.start, end: c.end, boxes: c.boxes, number: number)
         }
     }
 }
+extension Match {
+    private enum Key: String, CodingKey {
+        case id, name, date, kind, playerID, player, team, number, color, role, goal, demo, movies, clips
+        case focus
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        self.init()
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        date = try c.decodeIfPresent(Date.self, forKey: .date) ?? Date()
+        kind = try c.decodeIfPresent(SessionKind.self, forKey: .kind) ?? .game
+        playerID = try c.decodeIfPresent(UUID.self, forKey: .playerID)
+        player = try c.decodeIfPresent(String.self, forKey: .player) ?? ""
+        team = try c.decodeIfPresent(String.self, forKey: .team) ?? ""
+        number = try c.decodeIfPresent(String.self, forKey: .number) ?? ""
+        color = try c.decodeIfPresent(JerseyColor.self, forKey: .color) ?? .any
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
+        if let saved = try c.decodeIfPresent(Goal.self, forKey: .goal) {
+            goal = saved
+        } else {
+            // Version 1 stored a free-text practice goal on the match.
+            goal = Goal(topic: .none, criterion: try c.decodeIfPresent(String.self, forKey: .focus) ?? "")
+        }
+        demo = try c.decodeIfPresent(Bool.self, forKey: .demo) ?? false
+        movies = try c.decodeIfPresent([MovieSource].self, forKey: .movies) ?? []
+        clips = try c.decodeIfPresent([Highlight].self, forKey: .clips) ?? []
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(date, forKey: .date)
+        try c.encode(kind, forKey: .kind)
+        try c.encodeIfPresent(playerID, forKey: .playerID)
+        try c.encode(player, forKey: .player)
+        try c.encode(team, forKey: .team)
+        try c.encode(number, forKey: .number)
+        try c.encode(color, forKey: .color)
+        try c.encode(role, forKey: .role)
+        try c.encode(goal, forKey: .goal)
+        try c.encode(demo, forKey: .demo)
+        try c.encode(movies, forKey: .movies)
+        try c.encode(clips, forKey: .clips)
+    }
+}
 struct Archive: Codable {
-    var version = 1
+    static let currentVersion = 2
+    var version = Archive.currentVersion
     var matches: [Match] = []
+    var players: [Player] = []
     // Only a path relative to this library may travel to another Mac.
     var sharedClips: URL? = nil
+    private enum Key: String, CodingKey { case version, matches, players, sharedClips }
+    init(version: Int = Archive.currentVersion, matches: [Match] = [], players: [Player] = [], sharedClips: URL? = nil) {
+        self.version = version
+        self.matches = matches
+        self.players = players
+        self.sharedClips = sharedClips
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        version = try c.decode(Int.self, forKey: .version)
+        matches = try c.decodeIfPresent([Match].self, forKey: .matches) ?? []
+        players = try c.decodeIfPresent([Player].self, forKey: .players) ?? []
+        sharedClips = try c.decodeIfPresent(URL.self, forKey: .sharedClips)
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        try c.encode(version, forKey: .version)
+        try c.encode(matches, forKey: .matches)
+        try c.encode(players, forKey: .players)
+        try c.encodeIfPresent(sharedClips, forKey: .sharedClips)
+    }
+    func player(_ id: UUID?) -> Player? { players.first { $0.id == id } }
+    func player(for match: Match) -> Player? { player(match.playerID) }
+    func sessions(of playerID: UUID) -> [Match] {
+        matches.filter { $0.playerID == playerID }.sorted { $0.date > $1.date }
+    }
+    /// Give every real session a player record. Version 1 matched players by
+    /// name, or by team and number when no name was entered.
+    mutating func linkPlayers() {
+        for i in matches.indices where matches[i].playerID == nil && !matches[i].demo {
+            let match = matches[i]
+            if let other = matches.first(where: { $0.id != match.id && $0.playerID != nil && !$0.demo && match.legacySamePlayer(as: $0) }) {
+                matches[i].playerID = other.playerID
+                continue
+            }
+            let name = match.player.isEmpty
+                ? [match.team, match.number.isEmpty ? "" : "#" + match.number].filter { !$0.isEmpty }.joined(separator: " ")
+                : match.player
+            if !match.player.isEmpty, let existing = players.first(where: { $0.name == name }) {
+                matches[i].playerID = existing.id
+            } else {
+                let created = Player(name: name.isEmpty ? "未命名球员" : name)
+                players.append(created)
+                matches[i].playerID = created.id
+            }
+        }
+    }
     static func read(_ url: URL, migratingFrom legacy: URL? = nil) throws -> Archive {
         // Only a missing file permits migration. A damaged or inaccessible
         // current archive must never be replaced with an older copy.

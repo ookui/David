@@ -90,7 +90,7 @@ struct TechniqueView: View {
             Toggle("关节", isOn: $joints).toggleStyle(.button)
                 .help("只显示与所选球员匹配的二维关节。")
             Toggle("轨迹", isOn: $trail).toggleStyle(.button)
-                .help("显示与个人回放一致的最近两秒冰刀轨迹，包含镜头移动。")
+                .help("显示与片段复盘一致的最近两秒冰刀轨迹，包含镜头移动。")
             Button {
                 session.prepareAnalysis(record: record, callback: onAnalyze)
             } label: {
@@ -194,8 +194,8 @@ struct TechniqueView: View {
             TextField("记录看见的动作、与对照的差异或下次训练目标…", text: $record.notes, axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(2...5)
             Text(session.reference == nil
-                 ? (clip.boxes.isEmpty ? "点按髋部定位球员。若无法识别，请先在个人回放中框选球员全身。"
-                    : "自动跟随个人回放中的球员。更换目标请回到个人回放重新框选。关节不清时，可暂停后用「测角」标注。")
+                 ? (clip.boxes.isEmpty ? "点按髋部定位球员。若无法识别，请先在“轨迹修正”中框选球员全身。"
+                    : "自动跟随片段中已追踪的球员。更换目标请到“轨迹修正”重新框选。关节不清时，可暂停后用「测角」标注。")
                  : "分别调整两侧起点，再同步播放。角度与轨迹来自二维画面，机位、遮挡和多人交叉会影响结果。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }

@@ -28,16 +28,16 @@ struct DavidApp: App {
         .commands {
             SidebarCommands()
             CommandGroup(replacing:.newItem) {
-                Button("导入比赛录像…") { store.newGame() }
+                Button("导入比赛或训练录像…") { store.newGame() }
                     .keyboardShortcut("o").disabled(store.editor != nil || store.readFailure != nil || store.busy != nil)
                 Button("导出个人回放…") { store.exportOpen = true }
                     .keyboardShortcut("e").disabled(store.clip == nil || store.busy != nil)
             }
             CommandMenu("复盘") {
                 ForEach(Array(SectionID.allCases.enumerated()),id:\.element) { i,s in
-                    Button(s.rawValue) { store.section = s }
+                    Button(s.sidebarTitle == s.rawValue && s.isClipPage ? "片段 · " + s.rawValue : s.sidebarTitle) { store.section = s }
                         .keyboardShortcut(KeyEquivalent(Character(String(i+1))),modifiers:.command)
-                        .disabled(s != .library && store.current == nil)
+                        .disabled(!store.canOpen(s))
                 }
             }
         }
@@ -66,11 +66,13 @@ struct Workspace: View {
                     }
                     Spacer()
                 }.padding(16)
-                List(selection: Binding<SectionID?>(get:{store.section},set:{ if let s = $0 { store.section = s } })) {
+                List(selection: Binding<SectionID?>(get:{store.section.sidebar},set:{ s in
+                    // Returning to “片段复盘” keeps the clip tab that was open.
+                    if let s, s != store.section.sidebar { store.section = s }
+                })) {
                     nav(.library)
-                    Section("比赛录像") { nav(.source); nav(.review); nav(.track) }
-                    Section("战术复盘") { nav(.rink); nav(.simulate); nav(.coach) }
-                    Section("个人训练") { nav(.technique); nav(.growth) }
+                    nav(.growth)
+                    Section(store.current.map { "当前\($0.kind.rawValue)" } ?? "当前录像") { nav(.source); nav(.review) }
                 }.listStyle(.sidebar)
                 if let g = store.current {
                     Divider()
@@ -109,26 +111,28 @@ struct Workspace: View {
                 }
                 if let failure = store.readFailure {
                     ContentUnavailableView("无法打开资料库",systemImage:"externaldrive.badge.exclamationmark",description:Text(failure))
+                } else if store.section == .growth {
+                    GrowthView()
                 } else if store.section == .library || store.current == nil {
                     GameLibrary()
                 } else if let game = store.current {
                     GameWorkspace(game:game).id(game.id)
                 }
             }
-            .navigationTitle(store.section.rawValue)
+            .navigationTitle(store.section.title)
             .toolbar {
-                if let g = store.current, store.section != .library {
+                if let g = store.current, store.section != .library && store.section != .growth {
                     ToolbarItem(placement:.navigation) {
                         Menu {
                             ForEach(store.archive.matches) { item in Button(item.name) { store.open(item) } }
                             Divider()
-                            Button("编辑比赛信息…") { store.editor = MatchDraft(value:g,urls:[],editing:true) }.disabled(store.busy != nil)
+                            Button("编辑信息与目标…") { store.editor = MatchDraft(value:g,urls:[],editing:true) }.disabled(store.busy != nil)
                         } label:{ Text(g.name).lineLimit(1).frame(maxWidth:225) }
                     }
                 }
                 ToolbarItemGroup(placement:.primaryAction) {
-                    Button { store.newGame() } label:{ Label("导入比赛",systemImage:"plus") }
-                        .disabled(store.busy != nil || store.readFailure != nil).help("导入比赛录像 ⌘O")
+                    Button { store.newGame() } label:{ Label("导入录像",systemImage:"plus") }
+                        .disabled(store.busy != nil || store.readFailure != nil).help("导入比赛或训练录像 ⌘O")
                     Button { store.exportOpen = true } label:{ Label("导出回放",systemImage:"square.and.arrow.up") }
                         .disabled(store.clip == nil || store.busy != nil).help("导出个人回放 ⌘E")
                 }
@@ -142,28 +146,26 @@ struct Workspace: View {
         } message: { Text(store.message ?? "") }
     }
     func nav(_ s: SectionID) -> some View {
-        Label(s.rawValue,systemImage:s.icon).tag(s).padding(.vertical,4)
-            .disabled(s != .library && store.current == nil)
+        Label(s.sidebarTitle,systemImage:s.icon).tag(s).padding(.vertical,4)
+            .disabled(!store.canOpen(s))
     }
 }
 struct GameWorkspace: View {
     @EnvironmentObject var store: LibraryStore
     let game: Match
     var body: some View {
-        if store.section == .growth {
-            GrowthView(game:store.binding(game))
-        } else if store.section == .source, let movie = store.source ?? game.movies.first {
+        if store.section == .source, let movie = store.source ?? game.movies.first {
             if available(movie) {
                 SourceView(game:game,movie:movie).id(movie.id)
             } else { missing(movie) }
         } else if let clip = store.clip, let movie = game.playbackSource(clip) {
             if available(movie) {
-                if [.review,.track].contains(store.section) {
-                    ReviewDesk(game:game,movie:movie,clip:store.binding(game,clip))
-                } else {
-                    VStack(spacing:0) {
-                        clipMenu(clip,movie)
-                        Divider()
+                VStack(spacing:0) {
+                    clipHeader(clip,movie)
+                    Divider()
+                    if [.review,.track].contains(store.section) {
+                        ReviewDesk(game:game,movie:movie,clip:store.binding(game,clip))
+                    } else {
                         detail(clip,movie).id("\(clip.id)-\(store.section.rawValue)")
                             .frame(maxWidth:.infinity,maxHeight:.infinity)
                     }
@@ -173,9 +175,9 @@ struct GameWorkspace: View {
             ContentUnavailableView {
                 Label("还没有个人片段",systemImage:"film.stack")
             } description: {
-                Text("先从原片识别背号，或暂停并框选球员，建立第一个片段。")
+                Text(game.number.isEmpty ? "暂停并框选球员，或设定起点和终点，建立第一个片段。" : "先从原片识别背号，或暂停并框选球员，建立第一个片段。")
             } actions: {
-                Button("打开识别与剪辑") { store.section = .source }.buttonStyle(.borderedProminent)
+                Button("打开原片与识别") { store.section = .source }.buttonStyle(.borderedProminent)
             }
         }
     }
@@ -191,28 +193,54 @@ struct GameWorkspace: View {
             }
         }
     }
-    func clipMenu(_ c:Highlight,_ movie:MovieSource) -> some View {
-        HStack(spacing:12) {
-            Text(game.identity).fontWeight(.semibold)
-            Picker("片段",selection:Binding<UUID>(get:{ c.id },set:{ id in
-                if let selected = game.clips.first(where:{$0.id == id}) { store.choose(game,clip:selected) }
-            })) {
-                ForEach(game.timeline) { item in
-                    Text("\(game.source(item.sourceID)?.label ?? "") · \(item.range)   \(item.topic.rawValue) · \(item.status.rawValue)").tag(item.id)
+    var tabs: [ClipTab] { game.kind == .practice ? ClipTab.allCases.filter { $0 != .tactics } : ClipTab.allCases }
+    /// One header for every clip page: which clip is open, and which view of it.
+    func clipHeader(_ c:Highlight,_ movie:MovieSource) -> some View {
+        VStack(alignment:.leading,spacing:9) {
+            HStack(spacing:12) {
+                Text(game.identity).fontWeight(.semibold).lineLimit(1)
+                Picker("片段",selection:Binding<UUID>(get:{ c.id },set:{ id in
+                    if let selected = game.clips.first(where:{$0.id == id}) { store.choose(game,clip:selected) }
+                })) {
+                    ForEach(game.timeline) { item in
+                        Text("\(game.source(item.sourceID)?.label ?? "") · \(item.range)   \(item.topicLabel) · \(item.status.rawValue)").tag(item.id)
+                    }
+                }.labelsHidden().frame(maxWidth:380)
+                Button { store.edit(game.id,c.id) { $0.favorite.toggle() } } label:{
+                    Image(systemName:c.favorite ? "star.fill" : "star").foregroundStyle(c.favorite ? .yellow : .secondary)
+                }.buttonStyle(.borderless).help("收藏：值得反复看的片段")
+                Spacer()
+                Button("查看原片") { store.movieID = movie.id; store.seek = c.keyTime; store.section = .source }
+            }
+            HStack(spacing:12) {
+                Picker("页面",selection:Binding<ClipTab>(get:{ ClipTab(store.section) },set:{ tab in
+                    switch tab {
+                    case .verify: store.section = .review
+                    case .track: store.section = .track
+                    case .tactics: store.section = store.lastTactics
+                    case .technique: store.section = .technique
+                    }
+                })) {
+                    ForEach(tabs) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:460)
+                if store.section.isTactics {
+                    Picker("战术模式",selection:Binding<SectionID>(get:{ store.section },set:{ store.section = $0 })) {
+                        ForEach(SectionID.tactics) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:330)
                 }
-            }.labelsHidden().frame(maxWidth:350)
-            Spacer()
-            Button("回到个人回放") { store.section = .review }
+                Spacer()
+            }
         }.padding(.horizontal,18).padding(.vertical,10)
     }
     @ViewBuilder func detail(_ c:Highlight,_ movie:MovieSource) -> some View {
         let link = store.binding(game,c)
         if store.section == .technique {
+            let wanted = c.topics.filter { $0.kind == .technique }
             let refs = store.archive.matches.filter { $0.samePlayer(as:game) }.flatMap { $0.comparisonClips() }
                 .filter { $0.id != c.id.uuidString }.sorted { a,b in
-                    a.title.contains(c.topic.rawValue) && !b.title.contains(c.topic.rawValue)
+                    wanted.contains { a.title.contains($0.rawValue) } && !wanted.contains { b.title.contains($0.rawValue) }
                 }
-            TechniqueView(clip:TechniqueClip(id:c.id.uuidString,title:"\(game.name) · \(movie.label) #\(game.number)",url:movie.url,start:c.start,end:c.end,boxes:c.boxes,number:game.number),references:refs,record:link.technique) { text,images,time in
+            TechniqueView(clip:TechniqueClip(id:c.id.uuidString,title:"\(game.name) · \(movie.label)\(game.number.isEmpty ? "" : " #" + game.number)",url:movie.url,start:c.start,end:c.end,boxes:c.boxes,number:game.number),references:refs,record:link.technique) { text,images,time in
                 store.ask(game,c,time:time,context:text,title:"个人技术分析",images:images)
             }
         } else {

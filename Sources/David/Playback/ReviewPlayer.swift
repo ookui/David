@@ -277,7 +277,7 @@ struct ReviewPlayer: View {
             }
             markerMenu
             Spacer(minLength: 2)
-            toolButton("bookmark", "收藏当前回合", title: "收藏") {
+            toolButton("bookmark", "在此刻标记观察点", title: "标记") {
                 deck.pause()
                 onBookmark(deck.position)
             }

@@ -12,7 +12,7 @@ struct ImportDialog: View {
     var body: some View {
         VStack(spacing:0) {
             HStack {
-                Text(draft.editing ? "比赛信息" : "导入比赛").font(.title2.bold())
+                Text(draft.editing ? "\(draft.value.kind.rawValue)信息" : "导入录像").font(.title2.bold())
                 Spacer()
                 Button("选择录像…") {
                     let files = store.pickMovies()
@@ -22,14 +22,40 @@ struct ImportDialog: View {
             }.padding(20)
             Divider()
             Form {
-                Section("比赛") {
-                    TextField("比赛名称",text:$draft.value.name,prompt:Text("例如 周末联赛 · 第一轮"))
-                    DatePicker("比赛日期",selection:$draft.value.date,displayedComponents:.date)
+                Section {
+                    Picker("类型",selection:$draft.value.kind) {
+                        ForEach(SessionKind.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented)
+                    TextField("名称",text:$draft.value.name,prompt:Text(practice ? "例如 周三技术课 · 转向" : "例如 周末联赛 · 第一轮"))
+                    DatePicker("日期",selection:$draft.value.date,displayedComponents:.date)
+                }
+                Section("球员") {
+                    HStack {
+                        TextField("球员",text:$draft.value.player,prompt:Text("同一名称的录像归入同一份成长档案"))
+                        if !store.archive.players.isEmpty {
+                            Menu("选择") {
+                                ForEach(store.archive.players) { p in
+                                    Button(p.name) {
+                                        draft.value.player = p.name
+                                        draft.value.playerID = p.id
+                                        if !draft.editing, draft.value.goal.isEmpty, let next = p.nextGoal { draft.value.goal = next }
+                                    }
+                                }
+                            }.fixedSize()
+                        }
+                    }
                     TextField("球队",text:$draft.value.team)
-                    TextField("球员",text:$draft.value.player,prompt:Text("用同一名称关联多场比赛"))
-                    TextField("背号",text:$draft.value.number,prompt:Text("1–3 位数字"))
+                    TextField("背号",text:$draft.value.number,prompt:Text(practice ? "训练可不填，不填时不自动识别" : "1–3 位数字"))
                     Picker("队服主色",selection:$draft.value.color) { ForEach(JerseyColor.allCases) { Text($0.rawValue).tag($0) } }
-                    TextField("位置与分工",text:$draft.value.role,prompt:Text("例如 左翼，进攻时在侧面接应"))
+                    if !practice {
+                        TextField("位置与分工",text:$draft.value.role,prompt:Text("例如 左翼，进攻时在侧面接应"))
+                    }
+                }
+                Section("本场目标") {
+                    TopicPicker(title:"未选主题",topic:Binding(get:{ draft.value.goal.topic == .none ? nil : draft.value.goal.topic },
+                                                              set:{ draft.value.goal.topic = $0 ?? .none }))
+                    TextField("判据",text:$draft.value.goal.criterion,prompt:Text("例如 队友控稳球时，先抬头看传球线"),axis:.vertical)
+                    Text("复盘时在同主题的观察点上判断“做到了 / 没做到”，成长档案按此统计。").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("原片 · 按播放顺序排列") {
                     ForEach($draft.value.movies) { $movie in
@@ -45,7 +71,7 @@ struct ImportDialog: View {
                             Button { draft.urls.remove(at:i) } label:{ Image(systemName:"xmark") }
                         }
                     }
-                    if !draft.urls.isEmpty { Toggle("导入后在本机识别背号，前后各保留 \(store.preferences.padding) 秒",isOn:$autoScan) }
+                    if !draft.urls.isEmpty && !draft.value.number.isEmpty { Toggle("导入后在本机识别背号，前后各保留 \(store.preferences.padding) 秒",isOn:$autoScan) }
                 }
             }.formStyle(.grouped)
             if !error.isEmpty { Text(error).foregroundStyle(.red).padding(10).fixedSize(horizontal:false,vertical:true) }
@@ -57,20 +83,33 @@ struct ImportDialog: View {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(draft.editing ? "保存" : "导入") { submit() }.keyboardShortcut(.defaultAction)
             }.padding(18)
-        }.disabled(loading).interactiveDismissDisabled(loading).frame(width:570,height:620)
+        }.disabled(loading).interactiveDismissDisabled(loading).frame(width:570,height:700)
         .onAppear { autoScan = store.preferences.autoScan }
     }
+    var practice: Bool { draft.value.kind == .practice }
     func period(_ i:Int) -> String {
         let n = draft.value.movies.count + i
+        if practice { return draft.urls.count == 1 && n == 0 ? "整段" : "录像 \(n+1)" }
         if draft.urls.count == 1 && n == 0 { return "整场" }
         return n < 3 ? ["第一节","第二节","第三节"][n] : "录像 \(n+1)"
     }
     func submit() {
         guard !draft.urls.isEmpty || !draft.value.movies.isEmpty else { error = "请先选择录像。"; return }
-        guard let number = ShiftDetector.jerseyNumber(draft.value.number) else { error = "请输入 1 至 3 位数字的背号。"; return }
-        draft.value.number = number
+        let typed = draft.value.number.trimmingCharacters(in:.whitespacesAndNewlines)
+        if typed.isEmpty && practice {
+            draft.value.number = ""
+        } else {
+            guard let number = ShiftDetector.jerseyNumber(typed) else {
+                error = practice ? "背号应为 1 至 3 位数字，训练录像也可以留空。" : "请输入 1 至 3 位数字的背号。"; return
+            }
+            draft.value.number = number
+        }
+        draft.value.player = draft.value.player.trimmingCharacters(in:.whitespacesAndNewlines)
         draft.value.name = draft.value.name.trimmingCharacters(in:.whitespacesAndNewlines)
-        if draft.value.name.isEmpty { draft.value.name = shortDate(draft.value.date) + " · " + draft.value.team + " #" + number }
+        if draft.value.name.isEmpty {
+            draft.value.name = [shortDate(draft.value.date), practice ? "训练" : draft.value.team, draft.value.number.isEmpty ? "" : "#" + draft.value.number]
+                .filter { !$0.isEmpty }.joined(separator:" · ")
+        }
         loading = true
         Task {
             defer { loading = false }
@@ -79,7 +118,7 @@ struct ImportDialog: View {
                 for (i,url) in draft.urls.enumerated() { movies.append(try await MovieSource.load(url,label:period(i))) }
                 let options = store.preferences
                 store.add(draft,movies:movies)
-                if autoScan, !movies.isEmpty, let game = store.current {
+                if autoScan, !movies.isEmpty, let game = store.current, !game.number.isEmpty {
                     store.scan(game, movies: movies, interval: options.scanInterval == 0 ? nil : options.scanInterval,
                                pad: Double(options.padding))
                 }
@@ -102,7 +141,7 @@ struct ExportDialog: View {
             Text("导出个人回放").font(.title2.bold())
             Picker("范围",selection:$all) {
                 Text("当前片段").tag(false)
-                Text("全部已确认 · \(game.kept.count) 段").tag(true)
+                Text("全部本人片段 · \(game.kept.count) 段").tag(true)
             }.pickerStyle(.segmented).labelsHidden()
             Text("MP4   ·   \(clock(cuts.reduce(0) { $0 + $1.end - $1.start }))   ·   另存为单个视频时会合并重叠区间")
                 .foregroundStyle(.secondary)

@@ -50,13 +50,12 @@ enum DemoMovie {
         guard writer.status == .completed else { throw writer.error ?? LocalError("示例视频生成失败。") }
         complete = true
         let movie = try await MovieSource.load(url,label:"战术示意")
-        var game = Match(name:"演示 · 无球接应",player:"示例球员",team:"红队",number:"88",color:.red,role:"左翼，寻找侧面接应机会",focus:"队友控稳球，先看传球线上有没有人。",demo:true,movies:[movie])
+        var game = Match(name:"演示 · 无球接应",player:"示例球员",team:"红队",number:"88",color:.red,role:"左翼，寻找侧面接应机会",goal:Goal(topic:.support,criterion:"队友控稳球，先看传球线上有没有人。"),demo:true,movies:[movie])
         for i in 0...1 {
             let t = Double(i*8)
-            var clip = Highlight(sourceID:movie.id,start:t,end:min(movie.duration,t+8),status:i==0 ? .kept : .pending,favorite:i==0,topic:.support)
+            var clip = Highlight(sourceID:movie.id,start:t,end:min(movie.duration,t+8),status:i==0 ? .kept : .pending,favorite:i==0)
             clip.decision = t+3
-            clip.opportunity = true
-            clip.action = i==0
+            clip.moments = [Moment(time:t+3,topic:.support,outcome:i==0 ? .done : .missed)]
             var tokens = [RinkToken(role:.focus),RinkToken(role:.teammate),RinkToken(role:.opponent),RinkToken(role:.opponent),RinkToken(role:.puck)]
             for k in 0..<80 {
                 let seconds = t + Double(k) / 10

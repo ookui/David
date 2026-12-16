@@ -94,7 +94,7 @@ struct StagePanel: View {
                     .lineLimit(2).fixedSize(horizontal:false,vertical:true)
                     .help(verdict?.reason ?? stage.reason)
             } else {
-                Text(report.stages.isEmpty ? "未找到连续滑行的片段。请在个人回放中框选目标并追踪。" :
+                Text(report.stages.isEmpty ? "未找到连续滑行的片段。请在“轨迹修正”中框选目标并追踪。" :
                      "当前不在连续轨迹内。点上方任一阶段，查看实际滑行和建议路线。").foregroundStyle(.secondary)
             }
         }
