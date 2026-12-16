@@ -62,7 +62,7 @@ final class LibraryStore: ObservableObject {
         didSet { if section.isTactics { lastTactics = section } }
     }
     /// The tactics mode reopened by the “战术复盘” tab.
-    private(set) var lastTactics: SectionID = .rink
+    private(set) var lastTactics: SectionID = .coach
     @Published var editor: MatchDraft?
     @Published var prompt: PromptDraft?
     @Published var exportOpen = false
@@ -434,7 +434,7 @@ final class LibraryStore: ObservableObject {
     @discardableResult
     func addMoment(_ game: Match, _ clip: Highlight, at time: Double, topic: Topic? = nil) -> Moment {
         if let existing = clip.moment(near: time, within: 0.3) {
-            open(game, clip, section.isClipPage ? section : .review, moment: existing)
+            open(game, clip, section.isClipPage ? section : (game.kind == .practice ? .review : .coach), moment: existing)
             return existing
         }
         let defaultTopic = topic ?? (game.goal.topic != .none ? game.goal.topic : clip.topics.last ?? .none)
@@ -445,7 +445,7 @@ final class LibraryStore: ObservableObject {
             if c.decision == nil { c.decision = moment.time }
         }
         if let g = current, let c = g.clips.first(where: { $0.id == clip.id }) {
-            open(g, c, section.isClipPage ? section : .review, moment: moment)
+            open(g, c, section.isClipPage ? section : (g.kind == .practice ? .review : .coach), moment: moment)
         }
         return moment
     }

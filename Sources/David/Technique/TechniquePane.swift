@@ -92,7 +92,7 @@ struct TechniquePane: View {
                     } else if lane.subject.inherited { onPause() }
                     else { onTarget(point) }
                 }
-                .help(lane.subject.inherited ? "已锁定片段中追踪的目标。更换球员请先在“轨迹修正”中重新框选。" : "点按球员髋部以定位目标")
+                .help(lane.subject.inherited ? "已锁定片段中追踪的目标。更换球员请先在“片段核验 · 修正轨迹”中重新框选。" : "点按球员髋部以定位目标")
             }
             HStack(spacing: 5) {
                 Text(TechniqueMath.clock(time)).monospacedDigit().foregroundStyle(tint)

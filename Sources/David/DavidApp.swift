@@ -66,36 +66,21 @@ struct Workspace: View {
                     }
                     Spacer()
                 }.padding(16)
-                List(selection: Binding<SectionID?>(get:{store.section},set:{ s in
-                    if let s, s != store.section { store.section = s }
+                List(selection: Binding<SectionID?>(get:{store.section.sidebar},set:{ s in
+                    guard let s, s != store.section.sidebar else { return }
+                    store.section = s == .coach ? store.lastTactics : s
                 })) {
                     nav(.library)
                     nav(.growth)
-                    Section(store.current.map { "当前\($0.kind.rawValue)" } ?? "当前录像") { nav(.source) }
-                    Section("片段复盘") {
-                        nav(.review)
-                        nav(.track)
-                        if store.current?.kind != .practice {
-                            Label("战术复盘",systemImage:"sportscourt").foregroundStyle(.secondary).padding(.vertical,4)
-                                .selectionDisabled()
-                            nav(.rink,indent:true)
-                            nav(.simulate,indent:true)
-                            nav(.coach,indent:true)
+                    if let g = store.current {
+                        Section(g.kind.rawValue + " · " + g.name) {
+                            nav(.source)
+                            nav(.review).badge(g.clips.filter { $0.status == .pending }.count)
+                            if g.kind != .practice { nav(.coach) }
+                            nav(.technique)
                         }
-                        nav(.technique)
                     }
                 }.listStyle(.sidebar)
-                if let g = store.current {
-                    Divider()
-                    Menu {
-                        ForEach(store.archive.matches) { other in Button(other.name) { store.open(other) } }
-                    } label: {
-                        VStack(alignment:.leading,spacing:4) {
-                            Text(g.name).fontWeight(.medium).lineLimit(1)
-                            Text(g.identity).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }.frame(maxWidth:.infinity,alignment:.leading)
-                    }.menuStyle(.borderlessButton).padding(14)
-                }
                 Divider()
                 SettingsLink {
                     HStack { Image(systemName:"gearshape"); Text("设置"); Spacer(); Text("⌘,").foregroundStyle(.secondary) }
@@ -141,6 +126,9 @@ struct Workspace: View {
                         } label:{ Text(g.name).lineLimit(1).frame(maxWidth:225) }
                     }
                 }
+                if store.section.isClipPage, let g = store.current, let c = store.clip {
+                    ToolbarItem(placement:.principal) { ClipSwitcher(game:g,clip:c) }
+                }
                 ToolbarItemGroup(placement:.primaryAction) {
                     Button { store.newGame() } label:{ Label("导入录像",systemImage:"plus") }
                         .disabled(store.busy != nil || store.readFailure != nil).help("导入比赛或训练录像 ⌘O")
@@ -156,8 +144,8 @@ struct Workspace: View {
             Button("好") { store.message = nil }
         } message: { Text(store.message ?? "") }
     }
-    func nav(_ s: SectionID, indent: Bool = false) -> some View {
-        Label(s.sidebarTitle,systemImage:s.icon).tag(s).padding(.vertical,indent ? 2 : 4).padding(.leading,indent ? 16 : 0)
+    func nav(_ s: SectionID) -> some View {
+        Label(s.sidebarTitle,systemImage:s.icon).tag(s).padding(.vertical,4)
             .disabled(!store.canOpen(s))
     }
 }
@@ -171,15 +159,11 @@ struct GameWorkspace: View {
             } else { missing(movie) }
         } else if let clip = store.clip, let movie = game.playbackSource(clip) {
             if available(movie) {
-                VStack(spacing:0) {
-                    clipHeader(clip,movie)
-                    Divider()
-                    if [.review,.track].contains(store.section) {
-                        ReviewDesk(game:game,movie:movie,clip:store.binding(game,clip))
-                    } else {
-                        detail(clip,movie).id("\(clip.id)-\(store.section.rawValue)")
-                            .frame(maxWidth:.infinity,maxHeight:.infinity)
-                    }
+                if [.review,.track].contains(store.section) {
+                    ReviewDesk(game:game,movie:movie,clip:store.binding(game,clip))
+                } else {
+                    detail(clip,movie).id("\(clip.id)-\(store.section.isTactics ? "tactics" : store.section.rawValue)")
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
                 }
             } else { missing(movie) }
         } else {
@@ -204,26 +188,6 @@ struct GameWorkspace: View {
             }
         }
     }
-    /// One header for every clip page: which clip is open, and which view of it.
-    func clipHeader(_ c:Highlight,_ movie:MovieSource) -> some View {
-        VStack(alignment:.leading,spacing:9) {
-            HStack(spacing:12) {
-                Text(game.identity).fontWeight(.semibold).lineLimit(1)
-                Picker("片段",selection:Binding<UUID>(get:{ c.id },set:{ id in
-                    if let selected = game.clips.first(where:{$0.id == id}) { store.choose(game,clip:selected) }
-                })) {
-                    ForEach(game.timeline) { item in
-                        Text("\(game.source(item.sourceID)?.label ?? "") · \(item.range)   \(item.topicLabel) · \(item.status.rawValue)").tag(item.id)
-                    }
-                }.labelsHidden().frame(maxWidth:380)
-                Button { store.edit(game.id,c.id) { $0.favorite.toggle() } } label:{
-                    Image(systemName:c.favorite ? "star.fill" : "star").foregroundStyle(c.favorite ? .yellow : .secondary)
-                }.buttonStyle(.borderless).help("收藏：值得反复看的片段")
-                Spacer()
-                Button("查看原片") { store.movieID = movie.id; store.seek = c.keyTime; store.section = .source }
-            }
-        }.padding(.horizontal,18).padding(.vertical,10)
-    }
     @ViewBuilder func detail(_ c:Highlight,_ movie:MovieSource) -> some View {
         let link = store.binding(game,c)
         if store.section == .technique {
@@ -246,9 +210,46 @@ struct GameWorkspace: View {
                             if let i = g.movies.firstIndex(where:{ $0.id == c.sourceID }) { g.movies[i].attack = direction }
                         }
                      },
+                     game:game,clip:link,
                      board:link.board) { context,time,tactical in
                 store.ask(game,c,time:time,context:context,title:store.section.rawValue,tactical:tactical)
             }
         }
+    }
+}
+
+/// The clip being reviewed, in the window toolbar: previous, list, next, favourite.
+struct ClipSwitcher: View {
+    @EnvironmentObject var store: LibraryStore
+    let game: Match
+    let clip: Highlight
+    private var list: [Highlight] {
+        store.section == .review || store.section == .track ? game.timeline : game.timeline.filter { $0.status != .excluded }
+    }
+    private var index: Int? { list.firstIndex { $0.id == clip.id } }
+    var body: some View {
+        HStack(spacing:4) {
+            Button { step(-1) } label: { Image(systemName:"chevron.left") }
+                .disabled((index ?? 0) <= 0).help("上一个片段")
+            Menu {
+                ForEach(Array(list.enumerated()),id:\.element.id) { i,item in
+                    Button("\(i+1). \(game.source(item.sourceID)?.label ?? "") \(item.range) · \(item.status.rawValue)\(item.favorite ? " ★" : "")") {
+                        store.choose(game,clip:item)
+                    }
+                }
+            } label: {
+                Text(index.map { "片段 \($0+1) / \(list.count) · \(clip.range)" } ?? "片段 · \(clip.range) · \(clip.status.rawValue)")
+                    .monospacedDigit()
+            }.fixedSize()
+            Button { step(1) } label: { Image(systemName:"chevron.right") }
+                .disabled(index.map { $0 >= list.count - 1 } ?? true).help("下一个片段")
+            Button { store.edit(game.id,clip.id) { $0.favorite.toggle() } } label: {
+                Image(systemName:clip.favorite ? "star.fill" : "star").foregroundStyle(clip.favorite ? Color.yellow : Color.secondary)
+            }.help("收藏这个片段")
+        }
+    }
+    private func step(_ offset: Int) {
+        guard let i = index, list.indices.contains(i + offset) else { return }
+        store.choose(game,clip:list[i + offset])
     }
 }

@@ -190,7 +190,7 @@ struct TechniqueView: View {
     /// The moment being judged: the one selected elsewhere if it is not tactical,
     /// otherwise the technique moment nearest to the playhead.
     private var active: Int? {
-        if let id = momentID, let i = moments.firstIndex(where: { $0.id == id }), moments[i].topic.kind != .tactic { return i }
+        if let id = momentID, let i = moments.firstIndex(where: { $0.id == id }), moments[i].topic.kind == .technique { return i }
         let candidates = moments.indices.filter { moments[$0].topic.kind == .technique }
         return candidates.min { abs(moments[$0].time - now) < abs(moments[$1].time - now) }
     }
@@ -241,7 +241,7 @@ struct TechniqueView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Menu {
-                        ForEach(moments.filter { $0.topic.kind != .tactic }) { m in
+                        ForEach(moments.filter { $0.topic.kind == .technique }) { m in
                             Button("\(clock(m.time)) · \(m.topic.rawValue)\(m.assessment == nil ? "" : " · 已评判")") {
                                 momentID = m.id
                                 session.seek(max(0, m.time - (session.primary?.origin ?? clip.start)))

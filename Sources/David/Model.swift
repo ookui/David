@@ -2,42 +2,47 @@ import SwiftUI
 import AVFoundation
 import UniformTypeIdentifiers
 
+/// Pages, in the order a game is reviewed: find the clips, check they show
+/// our player, then review tactics and technique separately.
 enum SectionID: String, CaseIterable, Identifiable {
-    case library = "资料库", growth = "成长档案", source = "原片与识别"
-    case review = "核验与观察", track = "轨迹修正", rink = "实况白板", simulate = "战术推演", coach = "AI 分段复盘", technique = "技术分析"
+    case library = "资料库", growth = "成长档案"
+    case source = "原片与识别", review = "片段核验", track = "修正轨迹"
+    case coach = "分段复盘", rink = "白板", simulate = "推演"
+    case technique = "技术复盘"
     var id: Self { self }
-    /// Top-level entries. Every clip page is reached through “片段复盘”.
-    static let sidebarItems: [SectionID] = [.library, .growth, .source, .review]
-    static let tactics: [SectionID] = [.rink, .simulate, .coach]
+    static let tactics: [SectionID] = [.coach, .rink, .simulate]
     var isClipPage: Bool { ![.library, .growth, .source].contains(self) }
     var isTactics: Bool { SectionID.tactics.contains(self) }
-    var sidebar: SectionID { self }
-    var sidebarTitle: String { rawValue }
-    var title: String { isClipPage ? "片段复盘 · " + rawValue : rawValue }
+    /// The sidebar entry that shows as selected for this page.
+    var sidebar: SectionID {
+        switch self {
+        case .track: return .review
+        case .rink, .simulate: return .coach
+        default: return self
+        }
+    }
+    var sidebarTitle: String {
+        switch self {
+        case .source: return "① 原片与识别"
+        case .review: return "② 片段核验"
+        case .coach: return "③ 战术复盘"
+        case .technique: return "④ 技术复盘"
+        default: return rawValue
+        }
+    }
+    var title: String {
+        if isTactics { return "战术复盘 · " + rawValue }
+        if self == .track { return "片段核验 · 修正轨迹" }
+        return rawValue
+    }
     var icon: String {
         switch self {
         case .library: return "rectangle.stack.fill"
         case .growth: return "chart.xyaxis.line"
         case .source: return "viewfinder"
-        case .review: return "play.rectangle.fill"
-        case .track: return "point.topleft.down.to.point.bottomright.curvepath"
-        case .rink: return "sportscourt"
-        case .simulate: return "arrow.triangle.branch"
-        case .coach: return "sparkles"
+        case .review, .track: return "person.crop.rectangle"
+        case .coach, .rink, .simulate: return "sportscourt"
         case .technique: return "figure.ice.hockey"
-        }
-    }
-}
-/// Page tabs inside the clip workspace.
-enum ClipTab: String, CaseIterable, Identifiable {
-    case verify = "核验与观察", track = "轨迹修正", tactics = "战术复盘", technique = "技术分析"
-    var id: Self { self }
-    init(_ section: SectionID) {
-        switch section {
-        case .track: self = .track
-        case .rink, .simulate, .coach: self = .tactics
-        case .technique: self = .technique
-        default: self = .verify
         }
     }
 }

@@ -106,6 +106,8 @@ struct SourceView: View {
     }
 }
 
+/// Step 2: is the marked skater our player? Trim the clip and fix the track.
+/// Tactics and technique are reviewed on their own pages.
 struct ReviewDesk: View {
     @EnvironmentObject var store: LibraryStore
     let game: Match
@@ -114,72 +116,57 @@ struct ReviewDesk: View {
     @UIState var time:Double = 0
     @UIState var filter = "全部"
     @UIState var delete = false
-    @UIState var detailOpen = true
     var visible:[Highlight] {
         game.timeline.filter { c in
             switch filter {
-            case "全部": return c.status != .excluded
-            case "收藏": return c.favorite && c.status != .excluded
-            case "有观察点": return !c.moments.isEmpty && c.status != .excluded
+            case "全部": return true
+            case "收藏": return c.favorite
             default: return filter == c.status.rawValue
             }
         }
     }
-    /// The moment being edited: the one chosen in the list, otherwise the first.
-    var selected: Int? {
-        clip.moments.firstIndex { $0.id == store.momentID } ?? (clip.moments.isEmpty ? nil : 0)
-    }
+    private var tracking: Bool { store.section == .track }
     var body: some View {
         HStack(spacing:0) {
-            VStack(alignment:.leading,spacing:12) {
+            VStack(alignment:.leading,spacing:10) {
                 ReviewPlayer(url:movie.url,start:clip.start,end:clip.end,time:$time,boxes:clip.boxes,number:game.number,
-                             showTrail:store.section == .track,ink:$clip.ink,
+                             showTrail:tracking,ink:$clip.ink,
                              onSeed:{ store.track(game,movie:movie,clip:clip,seed:$0) },
-                             onBookmark:{ store.addMoment(game,clip,at:$0) },
+                             onBookmark:{ t in
+                                 store.addMoment(game,clip,at:t,topic:game.goal.topic.kind == .tactic ? game.goal.topic : Topic.none)
+                                 store.notice = "已在 \(clock(t)) 添加决策点，在“③ 战术复盘”中记录孩子的选择。"
+                             },
                              onAsk:{ store.ask(game,clip,time:$0) }, advice:clip.board.videoAdvice).id(clip.id)
-                HStack(spacing:10) {
-                    Button { store.addMoment(game,clip,at:time) } label:{ Label("在 \(clock(time)) 添加观察点",systemImage:"plus.bubble") }
-                    Button { time = clip.keyTime } label:{ Label(clock(clip.keyTime),systemImage:"scope") }.help("回到关键时刻")
-                    Spacer()
-                    Button { detailOpen.toggle() } label:{Image(systemName:"sidebar.right")}.help("显示或隐藏右侧面板")
-                }
                 strip
-            }.padding(16)
-            if detailOpen {
-                Divider()
-                ScrollView {
-                    VStack(alignment:.leading,spacing:14) {
-                        if store.section == .track { track }
-                        else {
-                            identity
-                            Divider()
-                            moments
-                            Divider()
-                            cutting
-                        }
-                    }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
-                }.frame(width:290).textFieldStyle(.roundedBorder)
             }
+            .padding(14)
+            Divider()
+            ScrollView {
+                VStack(alignment:.leading,spacing:16) {
+                    if tracking { track } else { inspector }
+                }
+                .padding(14).frame(maxWidth:.infinity,alignment:.leading)
+            }
+            .frame(width:300)
         }
         .onChange(of:clip.id, initial:true) { _,_ in
             if let seek = store.seek { time = seek; store.seek = nil }
-            else { time = clip.decision ?? (clip.status == .pending ? clip.keyTime : clip.start) }
+            else { time = clip.status == .pending ? clip.keyTime : clip.start }
         }
-        .onChange(of:store.section) { _,_ in detailOpen = true }
         .confirmationDialog("删除这个片段及其记录？",isPresented:$delete) {
             Button("删除片段",role:.destructive) {
                 let id = clip.id
                 store.update(game.id) { $0.clips.removeAll { $0.id == id } }
-                if let updated = store.current { store.open(updated) }
+                if let updated = store.current { store.open(updated,nil,.review) }
             }
-        } message:{ Text("观察点和 AI 记录一并删除，原片保留。") }
+        } message:{ Text("决策点、技术评判和 AI 记录一并删除，原片保留。") }
     }
     var strip: some View {
         VStack(spacing:9) {
             HStack {
                 Text("片段").font(.headline)
                 Picker("筛选",selection:$filter) {
-                    ForEach(["全部","收藏","有观察点"] + ReviewStatus.allCases.map(\.rawValue),id:\.self) { Text($0).tag($0) }
+                    ForEach(["全部","收藏"] + ReviewStatus.allCases.map(\.rawValue),id:\.self) { Text($0).tag($0) }
                 }.labelsHidden().frame(width:110)
                 Text("\(visible.count) 段").foregroundStyle(.secondary)
                 Spacer()
@@ -222,152 +209,61 @@ struct ReviewDesk: View {
         let after = game.timeline.drop(while: { $0.id != clip.id }).dropFirst().first(where: { $0.status == .pending })
         if let c = after ?? pending.first { store.choose(game,clip:c) }
     }
-    @ViewBuilder var identity: some View {
-        Text("身份核验").font(.title3.bold())
-        Text("只判断画面中标记的是不是孩子本人。值不值得复盘，用收藏和观察点表示。")
-            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        Picker("核验",selection:$clip.status) {
-            ForEach(ReviewStatus.allCases,id:\.self) { s in Text(s.rawValue).tag(s) }
-        }.pickerStyle(.segmented).labelsHidden()
-        if clip.status == .pending {
-            Button("是本人，看下一段") { clip.status = .kept; next() }.buttonStyle(.borderedProminent)
+    @ViewBuilder var inspector: some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text(game.identity).font(.title3.bold())
+            Text("\(movie.label) · \(clip.range)").foregroundStyle(.secondary).monospacedDigit()
         }
-        if clip.confidence != nil {
-            Text("背号候选共 \(clip.boxes.filter(\.numberSeen).count) 处。在播放器的更多菜单逐处查看，排除误识别和替补席画面。").font(.callout).foregroundStyle(.secondary)
-        }
-        if let saved = clip.analysis, saved.covers(clip) {
-            Label("分析片段已保存", systemImage:"checkmark.circle").foregroundStyle(.secondary)
-                .font(.caption).help(saved.url.path)
-        } else if clip.status == .kept && !game.demo {
-            if AnalysisMedia.eligible(game, clip) {
-                Button("保存分析片段") { store.saveAnalysis(game, clip) }.disabled(store.busy != nil)
-            } else {
-                Text("在“轨迹修正”中框选球员后才能保存分析片段。").font(.caption).foregroundStyle(.secondary)
+        VStack(alignment:.leading,spacing:8) {
+            Text("这是孩子本人吗？").font(.headline)
+            Picker("核验",selection:$clip.status) {
+                ForEach(ReviewStatus.allCases,id:\.self) { s in Text(s.rawValue).tag(s) }
+            }.pickerStyle(.segmented).labelsHidden()
+            Button { clip.status = .kept; next() } label: {
+                Text("是本人，下一段").frame(maxWidth:.infinity)
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large)
+            .disabled(!game.clips.contains { $0.id != clip.id && $0.status == .pending } && clip.status == .kept)
+            if clip.confidence != nil {
+                Text("读到背号 \(clip.boxes.filter(\.numberSeen).count) 处，可在播放器的“更多”菜单逐处核对。替补席、队友的画面选“非本人”。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
         }
-    }
-    @ViewBuilder var moments: some View {
-        HStack {
-            Text("观察点").font(.title3.bold())
-            Spacer()
-            Button { store.addMoment(game,clip,at:time) } label:{ Image(systemName:"plus") }.help("在当前时刻添加观察点")
-        }
-        if !game.goal.isEmpty {
-            Label("本场目标 · " + game.goal.label,systemImage:"target").font(.callout).foregroundStyle(Color.rinkAccent)
+        VStack(alignment:.leading,spacing:8) {
+            Text("标记").font(.headline)
+            Button { store.section = .track } label: { Label("修正轨迹",systemImage:"scribble.variable") }
+            Text("号码或脚下圆圈跟错人时，进入修正轨迹，框选球员重新追踪。").font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal:false,vertical:true)
-        }
-        if clip.moments.isEmpty {
-            Text("播放到孩子做决定或做动作的时刻，点“添加观察点”或播放器的“标记”。一个片段可以有多个观察点。")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }
-        ForEach(clip.moments) { m in
-            Button {
-                store.momentID = m.id
-                time = m.time
-            } label: {
-                HStack(spacing:8) {
-                    Text(clock(m.time)).monospacedDigit()
-                    Text(m.topic.rawValue).lineLimit(1)
-                    Spacer()
-                    if let o = m.outcome { Text(o.rawValue).font(.caption).foregroundStyle(o == .done ? Color.teal : Color.orange) }
-                }.padding(.horizontal,7).padding(.vertical,5)
-                    .background(clip.moments.firstIndex(where:{ $0.id == m.id }) == selected ? Color.accentColor.opacity(0.13) : Color.clear,in:RoundedRectangle(cornerRadius:7))
-                    .contentShape(Rectangle())
-            }.buttonStyle(.plain)
-        }
-        if let i = selected { editor(i) }
-        let loose = clip.notes.filter { note in !clip.moments.contains { $0.id == note.moment } }
-        if !loose.isEmpty || !(clip.board.advice ?? []).isEmpty {
-            Divider()
-            Text("其他 AI 记录").font(.headline)
-            ForEach(clip.board.advice ?? []) { advice in
-                Button { store.showAdvice(match:game.id, clip:clip.id, id:advice.id) } label: {
-                    Label("\(clock(advice.time)) · \(advice.label)", systemImage:"arrow.up.forward.circle")
-                }.buttonStyle(.link)
+            if let saved = clip.analysis, saved.covers(clip) {
+                Label("分析片段已保存", systemImage:"checkmark.circle").foregroundStyle(.secondary)
+                    .font(.caption).help(saved.url.path)
+            } else if clip.status == .kept && !game.demo && AnalysisMedia.eligible(game, clip) {
+                Button("保存分析片段") { store.saveAnalysis(game, clip) }.disabled(store.busy != nil)
             }
-            ForEach(loose) { note in noteView(note) }
         }
-    }
-    @ViewBuilder func editor(_ i: Int) -> some View {
-        let m = $clip.moments[i]
-        let current = clip.moments[i]
-        VStack(alignment:.leading,spacing:10) {
+        VStack(alignment:.leading,spacing:8) {
+            Text("剪辑").font(.headline)
             HStack {
-                Text("\(clock(current.time)) 的观察").font(.headline)
-                Spacer()
-                Button("移到 \(clock(time))") { m.wrappedValue.time = time; clip.moments.sort { $0.time < $1.time } }
-                    .buttonStyle(.link).disabled(abs(time - current.time) < 0.05)
+                Button("设为起点") { clip.start = time; clip.modified = true }.disabled(time >= clip.end-0.2)
+                Button("设为终点") { clip.end = time; clip.modified = true }.disabled(time <= clip.start+0.2)
             }
-            Picker("主题",selection:m.topic) {
-                Text(Topic.none.rawValue).tag(Topic.none)
-                ForEach(TopicKind.allCases,id:\.self) { kind in
-                    Section(kind.rawValue) { ForEach(kind.topics,id:\.self) { Text($0.rawValue).tag($0) } }
-                }
-            }
-            Text(current.topic.question).font(.callout).lineSpacing(3).fixedSize(horizontal:false,vertical:true)
-            if current.topic.kind == .technique || current.assessment != nil {
-                if let result = current.assessment {
-                    VStack(alignment:.leading,spacing:3) {
-                        Text("AI 评判 · " + result.summary).font(.callout).fixedSize(horizontal:false,vertical:true)
-                        Text("最需要改 · " + result.priority).font(.callout).foregroundStyle(Color.rinkAccent)
-                            .fixedSize(horizontal:false,vertical:true)
-                    }
-                }
-                HStack {
-                    Text(current.checkSummary.map { "要点 · " + $0 } ?? (current.assessment == nil ? "尚未评判" : "")).font(.callout)
-                    Spacer()
-                    Button(current.assessment == nil ? "去技术分析评判" : "查看评判") { store.momentID = current.id; store.section = .technique }
-                }
-            }
-            TextField("孩子先说自己的选择或感受",text:m.childChoice,axis:.vertical).lineLimit(2...6)
-            TextField("本段位置与分工",text:$clip.role,prompt:Text(game.role.isEmpty ? "本段位置与分工" : game.role))
-            Picker("做到了吗",selection:m.outcome) {
-                Text("未判断").tag(nil as MomentOutcome?)
-                ForEach(MomentOutcome.allCases,id:\.self) { Text($0.rawValue).tag(Optional($0)) }
-            }.pickerStyle(.segmented)
-            if current.topic != .none && current.topic == game.goal.topic {
-                Text("计入本场目标的达成统计。").font(.caption).foregroundStyle(.secondary)
-            }
-            TextField("想问教练的问题",text:m.coachQuestion,axis:.vertical).lineLimit(1...5)
-            TextField("教练的回答",text:m.coachReply,axis:.vertical).lineLimit(2...6)
-            Button { store.ask(game,clip,time:current.time) } label:{ Label("就这一刻问 AI",systemImage:"sparkles") }
-            ForEach(clip.notes.filter { $0.moment == current.id }) { note in noteView(note) }
-            Text("结论").font(.headline).padding(.top,4)
-            TextField("从孩子、教练或 AI 的话里采纳一句：下次要做到什么",text:m.conclusion,axis:.vertical).lineLimit(2...5)
             HStack {
-                Button("设为下次目标") {
-                    guard let player = game.playerID else { return }
-                    store.setNextGoal(Goal(topic:current.topic,criterion:current.conclusion),for:player)
-                    store.notice = "已设为下次目标。导入这名球员的下一段录像时会自动带入。"
-                }.disabled(current.conclusion.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || game.playerID == nil)
-                Spacer()
-                Button("删除",role:.destructive) { store.removeMoment(game,clip,current.id) }
+                let lower = game.source(movie.id)?.url == movie.url ? 0 : (clip.analysis?.start ?? clip.start)
+                Button("前加 5 秒") { clip.start = max(lower,clip.start-5); clip.modified = true }.disabled(clip.start <= lower)
+                Button("后加 5 秒") { clip.end = min(movie.duration,clip.end+5); clip.modified = true }.disabled(clip.end >= movie.duration)
             }
-        }.padding(12).background(Color.rinkAccent.opacity(0.06),in:RoundedRectangle(cornerRadius:10))
-    }
-    @ViewBuilder func noteView(_ note: AnalysisNote) -> some View {
-        VStack(alignment:.leading,spacing:5) {
-            Button("\(note.module) · \(clock(note.time))") { time = note.time }.buttonStyle(.link)
-            Text(note.model).font(.caption).foregroundStyle(.secondary)
-            DisclosureGroup("查看原问题") { Text(note.question).textSelection(.enabled).font(.callout) }
-            Text(note.reply).textSelection(.enabled).lineSpacing(4).font(.callout)
+            HStack {
+                Button("查看原片") { store.movieID = movie.id; store.seek = time; store.section = .source }
+                Button("删除片段…",role:.destructive) { delete = true }.disabled(store.busy != nil)
+            }
         }
-    }
-    @ViewBuilder var cutting: some View {
-        Text("剪辑").font(.title3.bold())
-        HStack {
-            Button("设为起点") { clip.start = time; clip.modified = true }.disabled(time >= clip.end-0.2)
-            Button("设为终点") { clip.end = time; clip.modified = true }.disabled(time <= clip.start+0.2)
-        }
-        HStack {
-            let lower = game.source(movie.id)?.url == movie.url ? 0 : (clip.analysis?.start ?? clip.start)
-            Button("向前加 5 秒") { clip.start = max(lower,clip.start-5); clip.modified = true }.disabled(clip.start <= lower)
-            Button("向后加 5 秒") { clip.end = min(movie.duration,clip.end+5); clip.modified = true }.disabled(clip.end >= movie.duration)
-        }
-        Button("删除片段…",role:.destructive) { delete = true }.disabled(store.busy != nil)
     }
     @ViewBuilder var track: some View {
-        Text("修正球员轨迹").font(.title3.bold())
+        HStack {
+            Text("修正轨迹").font(.title3.bold())
+            Spacer()
+            Button("完成") { store.section = .review }.buttonStyle(.borderedProminent)
+        }
         Text("圆圈标出球员脚下位置。只看到上身时，仅显示头顶号码。轨迹显示最近 3 秒画面内的移动，包含镜头移动。").foregroundStyle(.secondary)
         Text("\(clip.boxes.count) 个定位点").font(.headline)
         Text("标错或丢失时，暂停后在播放器中选择框选工具，拖框圈住球员全身，自动向前、向后追踪。").font(.callout)

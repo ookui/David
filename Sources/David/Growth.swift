@@ -7,6 +7,8 @@ struct GrowthView: View {
     @UIState var chosen:UUID?
     @UIState var topic:Topic?
     @UIState var kind:SessionKind?
+    /// Tactics and technique are reviewed separately and read separately here.
+    @UIState var lens:TopicKind? = .tactic
     @UIState var filter = 0
     @UIState var renaming = false
     @UIState var newName = ""
@@ -28,6 +30,7 @@ struct GrowthView: View {
     }
     var items:[(game:Match,clip:Highlight,moment:Moment)] {
         sessions.flatMap { g in g.moments.map { (g,$0.clip,$0.moment) } }
+            .filter { lens == nil || $0.moment.topic.kind == lens || (lens == .tactic && $0.moment.topic == .none) }
             .filter { topic == nil || $0.moment.topic == topic }
     }
     var body: some View {
@@ -39,7 +42,11 @@ struct GrowthView: View {
                 metrics
                 Divider()
                 HStack {
-                    Text("观察点").font(.title2.bold())
+                    Picker("类别",selection:$lens) {
+                        Text("战术决策").tag(TopicKind.tactic as TopicKind?)
+                        Text("技术评判").tag(TopicKind.technique as TopicKind?)
+                        Text("全部").tag(nil as TopicKind?)
+                    }.pickerStyle(.segmented).labelsHidden().frame(width:260)
                     Spacer()
                     if filter != 0 || topic != nil || kind != nil { Button("清除筛选") { filter = 0; topic = nil; kind = nil } }
                 }
@@ -63,6 +70,7 @@ struct GrowthView: View {
             }.padding(26).frame(maxWidth:1240)
         }
         .onChange(of:topic) { _,_ in filter = 0 }
+        .onChange(of:lens) { _,_ in filter = 0; topic = nil }
     }
     var header: some View {
         HStack(alignment:.firstTextBaseline) {
@@ -196,7 +204,9 @@ struct GrowthView: View {
                     store.open(g,c,.technique,moment:m)
                 }.help("与另一次同一技术项的片段并排回放")
             }
-            Button("回看") { store.open(g,c,.review,moment:m) }
+            Button("回看") {
+                store.open(g,c,m.topic.kind == .technique ? .technique : (g.kind == .practice ? .review : .coach),moment:m)
+            }
         }
     }
     /// Side-by-side comparison measures technique. Tactical moments are compared by watching them.
