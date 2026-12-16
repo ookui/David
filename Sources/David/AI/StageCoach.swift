@@ -1,0 +1,154 @@
+import Foundation
+
+/// The model ranks local paths. It cannot change a player's measured positions
+/// or invent new coordinates for the rink and video overlays.
+struct StageVerdict: Codable, Equatable, Identifiable {
+    let id: Int
+    let choice: Int
+    let reason: String
+    let comparison: String
+    let cue: String
+}
+
+enum StageCoach {
+    /// The number is used to label the skater locally only. Context is the
+    /// board's projection description, not a filename or a player's profile.
+    static func prompt(stages: [ReviewStage], play: RinkPlay, number _: String,
+                       possession: RinkPossession, direction: AttackDirection, context: String,
+                       possessions: [Int: RinkPossession] = [:]) -> String {
+        var parts = ["""
+        你是青少年冰球教练。逐段为目标球员选一条值得练习的滑行路线，并说明与实际滑行相比，哪一步可以调整，或者哪一步值得保留。
+        冰场坐标用宽、高的百分比，左上为原点，向右、向下为正。蓝线横坐标约为 32 和 68，球门中心约在 (6,50) 和 (94,50)。\(context)
+        我方进攻方向为\(direction.rawValue)。球权以各阶段标注为准，仅适用于该段开始时。即使我方控球，也不能断定目标球员本人持球。坐标和阵营来自录像估计或手动标注。待确认球员只算占据空间。看不到冰球时不可猜测持球人，场外区域和被遮挡的队员均未知。不要估计米数、速度或成功率。
+        逐段独立判断。只用该段开始时已知的站位和此前的运动方向来选路，注意接应角度、对手封堵、队友间距和身后空当。方向或球权不明时给出条件式建议。候选路线均为假设，序号不代表优先级。不要虚构传球、射门或进球。
+        该段实际轨迹仅用于事后对照，不得用后续站位或结果倒推球员当时应该知道什么。箭头表示时间先后，起点站位中若有箭头，代表近半秒内的移动。
+        """]
+        for stage in stages {
+            let choices = validChoices(stage)
+            guard !choices.isEmpty else { continue }
+            let indices = sampleIndices(count: stage.times.count)
+            func route(_ path: [CGPoint]) -> String {
+                indices.map { point(path[$0]) }.joined(separator: " → ")
+            }
+            let offsets = indices.map { seconds(stage.times[$0] - stage.start) }.joined(separator: "、")
+            let state = possessions[stage.id] ?? possession
+            let status = state == .unknown ? "球权未确认" : state.rawValue
+            var lines = [
+                "阶段 id \(stage.id) · \(seconds(stage.start))–\(seconds(stage.end)) 秒 · \(status)",
+                "目标起点 \(point(stage.actual[0]))",
+                positions(play, at: stage.start),
+                "各路线采样时刻距起点 \(offsets) 秒"
+            ]
+            for i in choices {
+                let option = stage.options[i]
+                lines.append("候选 \(i) · \(option.title)　\(route(option.path))")
+            }
+            lines.append("实际滑行（仅用于对照） \(route(stage.actual))")
+            parts.append(lines.joined(separator: "\n"))
+        }
+        parts.append("""
+        只返回一个 JSON 对象，结构为 {"stages":[{"id":1,"choice":0,"reason":"选路依据","comparison":"与实际路线相比的变化、适用条件和代价","cue":"给孩子的一句动作提示"}]}。
+        id 沿用给出的阶段编号，每段最多一次。choice 必须是该段已有的候选编号，从 0 开始。没有合理选择时省略该段。禁止自行生成坐标。
+        用简短中文回答。reason 指出起点附近一处能观察到的空间或压力。comparison 指明实际怎么滑、建议从哪里改变、什么时候适用和会放弃什么。若实际更好，明确说明保留哪一步。cue 在 24 字内，告诉孩子先看哪里、再往哪滑，避免空泛鼓励。
+        """)
+        return parts.joined(separator: "\n\n")
+    }
+
+    private static func point(_ p: CGPoint) -> String {
+        String(format: "(%.1f,%.1f)", locale: Locale(identifier: "en_US_POSIX"), Double(p.x)*100, Double(p.y)*100)
+    }
+
+    private static func seconds(_ t: Double) -> String {
+        String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), t)
+    }
+
+    private static func sampleIndices(count: Int) -> [Int] {
+        let n = min(count, 6)
+        return (0..<n).map { $0 * (count - 1) / (n - 1) }
+    }
+
+    private static func positions(_ play: RinkPlay, at time: Double) -> String {
+        var rows = [String]()
+        for role in [RinkRole.teammate, .opponent, .unknown, .puck] {
+            let marks = play.tokens.compactMap { token -> String? in
+                guard token.role == role,
+                      let current = token.position(at: time, proposed: false, causal: true),
+                      let p = current.point, RinkBoard.onSurface(p) else { return nil }
+                // Stop before gaps or a change in calibration. No samples
+                // collected after the decision can enter the starting lineup.
+                var earlier = current
+                for s in token.samples.reversed() where s.time < current.time {
+                    guard s.time >= time - 0.5, earlier.breakBefore != true,
+                          earlier.time - s.time <= s.maxGap(for: role),
+                          s.registration == current.registration,
+                          let q = s.point, RinkBoard.onSurface(q) else { break }
+                    earlier = s
+                }
+                if let q = earlier.point, earlier.time < current.time, point(q) != point(p) {
+                    return "\(point(q)) → \(point(p))"
+                }
+                return point(p)
+            }
+            rows.append(role.label + (marks.isEmpty ? "未定位" : " " + marks.joined(separator: "、")))
+        }
+        return "起点站位　" + rows.joined(separator: "　")
+    }
+
+    /// Only offer paths that share the timeline and start of this observation.
+    /// Apply exactly the same validation when interpreting a provider response.
+    private static func validChoices(_ stage: ReviewStage) -> [Int] {
+        guard let origin = stage.actual.first, stage.times.count >= 2,
+              stage.times.count == stage.actual.count, stage.end > stage.start,
+              stage.start.isFinite, stage.end.isFinite,
+              stage.times.allSatisfy(\.isFinite),
+              zip(stage.times, stage.times.dropFirst()).allSatisfy({ $0.0 < $0.1 }),
+              stage.actual.allSatisfy(RinkBoard.onSurface) else { return [] }
+        return stage.options.indices.filter { i in
+            let path = stage.options[i].path
+            guard let first = path.first, path.count == stage.times.count,
+                  hypot(first.x - origin.x, first.y - origin.y) < 0.00001 else { return false }
+            return path.allSatisfy(RinkBoard.onSurface)
+        }
+    }
+
+    /// Decode independently to retain valid stages when another entry is
+    /// malformed. Two answers for one ID are ambiguous even if one is invalid.
+    private struct Row: Decodable {
+        enum Key: CodingKey { case id }
+        let id: Int?
+        let value: StageVerdict?
+
+        init(from decoder: Decoder) {
+            id = try? decoder.container(keyedBy: Key.self).decode(Int.self, forKey: .id)
+            value = try? StageVerdict(from: decoder)
+        }
+    }
+    private struct Response: Decodable { let stages: [Row] }
+
+    static func parse(_ answer: String, stages: [ReviewStage]) throws -> [StageVerdict] {
+        guard let start = answer.firstIndex(of: "{"), let end = answer.lastIndex(of: "}"), start < end,
+              let reply = try? JSONDecoder().decode(Response.self, from: Data(answer[start...end].utf8)) else {
+            throw LocalError("AI 没有返回可解析的分段路线。可重试或先查看本地建议。")
+        }
+        func clean(_ text: String, limit: Int) -> String? {
+            let value = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            guard !value.isEmpty, value.count <= limit,
+                  !["选路依据", "与实际路线相比的变化、适用条件和代价", "给孩子的一句动作提示"].contains(value),
+                  value.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+            return value
+        }
+        let verdicts = stages.compactMap { stage -> StageVerdict? in
+            let matching = reply.stages.filter { $0.id == stage.id }
+            guard matching.count == 1, let value = matching.first?.value,
+                  validChoices(stage).contains(value.choice),
+                  let reason = clean(value.reason, limit: 240),
+                  let comparison = clean(value.comparison, limit: 320),
+                  let cue = clean(value.cue, limit: 60) else { return nil }
+            return StageVerdict(id: stage.id, choice: value.choice, reason: reason, comparison: comparison, cue: cue)
+        }
+        guard !verdicts.isEmpty else {
+            throw LocalError("AI 没有为这些阶段选出有效路线。请核对球权和进攻方向，或先查看本地建议。")
+        }
+        return verdicts
+    }
+}

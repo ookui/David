@@ -1,0 +1,13 @@
+#!/bin/bash
+source "$(dirname "$0")/env.sh"
+swift build -c release --disable-sandbox --cache-path "$PWD/.build/cache"
+bundle="$PWD/dist/David.app"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+cp .build/release/David "$bundle/Contents/MacOS/David.new"
+mv -f "$bundle/Contents/MacOS/David.new" "$bundle/Contents/MacOS/David"
+cp scripts/Info.plist "$bundle/Contents/"
+swift -module-cache-path "$CLANG_MODULE_CACHE_PATH" scripts/icon.swift "$PWD/.build/AppIcon.iconset" "$bundle/Contents/Resources/AppIcon.icns"
+plutil -lint "$bundle/Contents/Info.plist"
+codesign --force --sign - --timestamp=none "$bundle"
+codesign --verify --strict --deep "$bundle"
+echo "$bundle"
