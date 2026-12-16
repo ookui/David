@@ -105,12 +105,13 @@ enum TopicKind: String, CaseIterable {
 enum Topic: String, Codable, CaseIterable {
     case none = "未分类"
     case support = "无球接应", again = "传球后再接应", recover = "丢球后回防", turn = "接球与转身"
-    case speed = "滑行速度", posture = "滑行姿态", power = "发力协调", edges = "转向技术", puck = "控球技术", shot = "传射技术"
+    case posture = "滑行姿态", stance = "基本站姿", stick = "持杆姿态", defense = "防守蹬冰"
+    case edges = "转向技术", puck = "控球技术", shot = "传射技术"
     static let tactics: [Topic] = [.support, .again, .recover, .turn]
-    static let techniques: [Topic] = [.speed, .posture, .power, .edges, .puck, .shot]
+    static let techniques: [Topic] = [.posture, .stance, .stick, .defense, .edges, .puck, .shot]
     init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
-        let legacy: [String: Topic] = ["滑行与变向": .edges, "控球与传射": .puck]
+        let legacy: [String: Topic] = ["滑行与变向": .edges, "控球与传射": .puck, "滑行速度": .posture, "发力协调": .posture]
         self = Self(rawValue: raw) ?? legacy[raw] ?? .none
     }
     var kind: TopicKind? {
@@ -129,9 +130,10 @@ enum Topic: String, Codable, CaseIterable {
         case .again: return "传球后，哪里能让队友把球再传回来？"
         case .recover: return "对手刚拿到球，按教练的分工，你先回到哪里？"
         case .turn: return "第一次碰球前，你准备往哪一边转身？"
-        case .speed: return "这一段你觉得哪一步最快，哪一步慢了下来？"
-        case .posture: return "滑行时膝盖弯得够不够？上身有没有站得太直？"
-        case .power: return "蹬冰时腿有没有完全伸直再收回来？"
+        case .posture: return "滑行时膝盖弯得够不够？每一步有没有把腿蹬直再收回来？"
+        case .stance: return "准备的时候，你能马上往任何方向出发吗？"
+        case .stick: return "滑行时杆在哪里？球来了能马上接住吗？"
+        case .defense: return "后退滑的时候，你坐得够低吗？杆有没有对着持球的人？"
         case .edges: return "转弯时你先看哪里？重心在哪只脚上？"
         case .puck: return "带球时你的眼睛在看球，还是在看场上？"
         case .shot: return "传球或射门之前，你的重心在哪只脚上？"
@@ -152,8 +154,47 @@ struct Moment: Codable, Identifiable, Equatable {
     var coachReply = ""
     var conclusion = ""
     var outcome: MomentOutcome? = nil
+    /// Technique checklist results keyed by `TechniqueCheckpoint.id`.
+    var checks: [String: CheckResult] = [:]
     var hasContent: Bool {
-        topic != .none || outcome != nil || ![childChoice, coachQuestion, coachReply, conclusion].allSatisfy { $0.isEmpty }
+        topic != .none || outcome != nil || !checks.isEmpty || ![childChoice, coachQuestion, coachReply, conclusion].allSatisfy { $0.isEmpty }
+    }
+    var checklist: [TechniqueCheckpoint] { topic.technique?.checkpoints ?? [] }
+    /// Judged points of the current technique item, as “对 n / 已判断 m”.
+    var checkSummary: String? {
+        let judged = checklist.compactMap { checks[$0.id] }.filter { $0 != .unclear }
+        guard !judged.isEmpty else { return nil }
+        return "对 \(judged.filter { $0 == .good }.count) / \(judged.count) 项"
+    }
+}
+enum CheckResult: String, Codable, CaseIterable {
+    case good = "对", wrong = "不对", unclear = "看不清"
+}
+extension Moment {
+    private enum Key: String, CodingKey { case id, time, topic, childChoice, coachQuestion, coachReply, conclusion, outcome, checks }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        self.init(time: try c.decode(Double.self, forKey: .time))
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        topic = try c.decodeIfPresent(Topic.self, forKey: .topic) ?? .none
+        childChoice = try c.decodeIfPresent(String.self, forKey: .childChoice) ?? ""
+        coachQuestion = try c.decodeIfPresent(String.self, forKey: .coachQuestion) ?? ""
+        coachReply = try c.decodeIfPresent(String.self, forKey: .coachReply) ?? ""
+        conclusion = try c.decodeIfPresent(String.self, forKey: .conclusion) ?? ""
+        outcome = try c.decodeIfPresent(MomentOutcome.self, forKey: .outcome)
+        checks = try c.decodeIfPresent([String: CheckResult].self, forKey: .checks) ?? [:]
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(time, forKey: .time)
+        try c.encode(topic, forKey: .topic)
+        try c.encode(childChoice, forKey: .childChoice)
+        try c.encode(coachQuestion, forKey: .coachQuestion)
+        try c.encode(coachReply, forKey: .coachReply)
+        try c.encode(conclusion, forKey: .conclusion)
+        try c.encodeIfPresent(outcome, forKey: .outcome)
+        try c.encode(checks, forKey: .checks)
     }
 }
 struct Goal: Codable, Equatable {

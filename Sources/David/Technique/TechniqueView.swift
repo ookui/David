@@ -6,10 +6,14 @@ struct TechniqueView: View {
     let clip: TechniqueClip
     let references: [TechniqueClip]
     @Binding var record: TechniqueRecord
-    var onAnalyze: (String, [Data], Double) -> Void
+    /// The clip's moments: checklist results are stored on a technique moment.
+    @Binding var moments: [Moment]
+    @Binding var momentID: UUID?
+    var goal: Goal = Goal()
+    var onAnalyze: (String, [Data], Double, UUID?) -> Void
 
     @StateObject private var session = TechniqueSession()
-    @TechniqueState private var joints = true
+    @TechniqueState private var joints = false
     @TechniqueState private var trail = true
     @TechniqueState private var comparisonRevision = 0
 
@@ -50,15 +54,17 @@ struct TechniqueView: View {
                             .font(.callout).foregroundStyle(.orange)
                     }
                     if let primary = session.primary {
-                        HStack(alignment: .top, spacing: 10) {
-                            pane(primary, right: false)
-                            if let reference = session.reference { pane(reference, right: true) }
+                        HStack(alignment: .top, spacing: 14) {
+                            VStack(spacing: 10) {
+                                HStack(alignment: .top, spacing: 10) {
+                                    pane(primary, right: false)
+                                    if let reference = session.reference { pane(reference, right: true) }
+                                }
+                                .frame(height: max(260, proxy.size.height - 150))
+                                transport
+                            }
+                            checklistPanel.frame(width: 310, height: max(260, proxy.size.height - 150) + 44)
                         }
-                        .frame(height: max(233, proxy.size.height - (focus == .speed ? 282 : 246)))
-                        transport
-                        TechniqueResults(lane: primary) { session.seek($0 - primary.origin) }
-                        Divider()
-                        inspection
                     } else if session.error == nil {
                         ProgressView("读取片段…").frame(maxWidth: .infinity, minHeight: 200)
                     }
@@ -74,7 +80,11 @@ struct TechniqueView: View {
 
     private var tools: some View {
         HStack(spacing: 10) {
-            Picker("观察项目", selection: $record.focus) {
+            Picker("检验项目", selection: Binding(get: { record.focus }, set: { value in
+                record.focus = value
+                // Keep the open moment on the same item as the checklist.
+                if let i = active, moments[i].topic.kind != .tactic, let topic = Topic(rawValue: value) { moments[i].topic = topic }
+            })) {
                 ForEach(TechniqueFocus.allCases, id: \.self) { item in
                     Text(item.rawValue).tag(item.rawValue)
                 }
@@ -87,19 +97,22 @@ struct TechniqueView: View {
             }
                 .id(clip.id)
             Spacer(minLength: 4)
-            Toggle("关节", isOn: $joints).toggleStyle(.button)
-                .help("只显示与所选球员匹配的二维关节。")
+            Toggle("骨架", isOn: $joints).toggleStyle(.button)
+                .help("叠加所选球员的身体线条，帮助看清动作。不显示角度。")
             Toggle("轨迹", isOn: $trail).toggleStyle(.button)
                 .help("显示与片段复盘一致的最近两秒冰刀轨迹，包含镜头移动。")
             Button {
-                session.prepareAnalysis(record: record, callback: onAnalyze)
+                let id = activeMoment?.id
+                session.prepareAnalysis(focus: focus, checklist: checklistText, notes: record.notes) { text, images, time in
+                    onAnalyze(text, images, time, id)
+                }
             } label: {
                 if session.preparing { ProgressView().controlSize(.small) }
                 else { Label("AI 技术分析", systemImage: "sparkles") }
             }
             .buttonStyle(.borderedProminent)
             .disabled(session.primary == nil || session.preparing)
-            .help("准备当前动作及相邻时刻的画面和技术笔记")
+            .help("取当前时刻前后约两秒的连续画面，让 AI 按清单逐项检验")
         }
     }
 
@@ -139,7 +152,7 @@ struct TechniqueView: View {
     private func pane(_ lane: TechniqueLane, right: Bool) -> some View {
         TechniquePane(lane: lane, right: right, elapsed: session.elapsed, playing: session.playing,
                       joints: joints, trail: trail,
-                      measurement: right ? record.rightAngle : record.leftAngle) { point in
+                      measurement: nil) { point in
             let value = point.map { TechniqueTarget(point: $0, seconds: lane.origin + session.elapsed) }
             if right { record.rightTarget = value } else { record.leftTarget = value }
             lane.select(value)
@@ -187,56 +200,101 @@ struct TechniqueView: View {
         .disabled(session.span <= 0 || session.preparing)
     }
 
-    private var inspection: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Label(focus.question, systemImage: "scope").font(.headline)
-            if focus == .speed { speed }
-            TextField("记录看见的动作、与对照的差异或下次训练目标…", text: $record.notes, axis: .vertical)
-                .textFieldStyle(.roundedBorder).lineLimit(2...5)
-            Text(session.reference == nil
-                 ? (clip.boxes.isEmpty ? "点按髋部定位球员。若无法识别，请先在“轨迹修正”中框选球员全身。"
-                    : "自动跟随片段中已追踪的球员。更换目标请到“轨迹修正”重新框选。关节不清时，可暂停后用「测角」标注。")
-                 : "分别调整两侧起点，再同步播放。角度与轨迹来自二维画面，机位、遮挡和多人交叉会影响结果。")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
+    /// Current time in the source recording.
+    private var now: Double { (session.primary?.origin ?? clip.start) + session.elapsed }
+    /// The moment being judged: the one selected elsewhere if it is not tactical,
+    /// otherwise the technique moment nearest to the playhead.
+    private var active: Int? {
+        if let id = momentID, let i = moments.firstIndex(where: { $0.id == id }), moments[i].topic.kind != .tactic { return i }
+        let candidates = moments.indices.filter { moments[$0].topic.kind == .technique }
+        return candidates.min { abs(moments[$0].time - now) < abs(moments[$1].time - now) }
+    }
+    private var activeMoment: Moment? { active.map { moments[$0] } }
+    private var checklistText: String {
+        focus.checkpoints.enumerated().map { i, point in
+            var line = "\(i + 1). \(point.text)（\(point.look)）"
+            if let judged = activeMoment?.checks[point.id] { line += " · 家长已判断：\(judged.rawValue)" }
+            return line
+        }.joined(separator: "\n")
     }
 
-    private var speed: some View {
-        HStack(spacing: 8) {
-            Text("本人通过")
-            TextField("距离", text: $record.distance).frame(width: 60).textFieldStyle(.roundedBorder)
-            Text("米")
-            Button("以当前帧为终点") {
-                session.pause()
-                record.measuredSeconds = session.elapsed
-            }.disabled(session.elapsed <= 0)
-            if let seconds = record.measuredSeconds {
-                Text(String(format: "%.3f 秒", seconds)).monospacedDigit()
-                if let speed = record.speed {
-                    Text(String(format: "%.2f 米/秒 · %.1f 公里/时", speed, speed * 3.6))
-                        .fontWeight(.semibold).monospacedDigit().foregroundStyle(.teal)
-                }
-                Button("清除") { record.measuredSeconds = nil }.buttonStyle(.link)
-            }
-        }
-        .font(.callout)
+    private func newMoment() {
+        session.pause()
+        let topic = Topic(rawValue: focus.rawValue) ?? .posture
+        let moment = Moment(time: min(clip.end, max(clip.start, now)), topic: topic)
+        moments.append(moment)
+        moments.sort { $0.time < $1.time }
+        momentID = moment.id
     }
-}
 
-private struct TechniqueResults: View {
-    @ObservedObject var lane: TechniqueLane
-    let jump: (Double) -> Void
-    var body: some View {
-        if lane.summary.total > 0 {
-            HStack(spacing: 10) {
-                Image(systemName: "figure.ice.hockey").foregroundStyle(.teal)
-                Text(lane.summary.text).font(.callout).monospacedDigit()
-                Spacer(minLength: 2)
-                if let time = lane.summary.bestTime, time >= lane.origin {
-                    Button("查看清晰帧") { jump(time) }.buttonStyle(.link)
+    private var checklistPanel: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("检验 · " + focus.rawValue).font(.title3.bold())
+                Text(focus.question).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Menu {
+                        ForEach(moments.filter { $0.topic.kind != .tactic }) { m in
+                            Button("\(clock(m.time)) · \(m.topic.rawValue)\(m.checkSummary.map { " · " + $0 } ?? "")") {
+                                momentID = m.id
+                                session.seek(max(0, m.time - (session.primary?.origin ?? clip.start)))
+                            }
+                        }
+                        Divider()
+                        Button("在 \(clock(now)) 新建观察点", action: newMoment)
+                    } label: {
+                        Text(activeMoment.map { "观察点 \(clock($0.time))" } ?? "选择观察点")
+                    }.fixedSize()
+                    Spacer()
+                    if activeMoment == nil {
+                        Button("新建", action: newMoment).buttonStyle(.borderedProminent)
+                    }
                 }
+                if let i = active {
+                    ForEach(focus.checkpoints) { point in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(point.text).fontWeight(.medium)
+                            Text(point.look).font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Picker(point.text, selection: Binding<CheckResult?>(
+                                get: { moments[i].checks[point.id] },
+                                set: { moments[i].checks[point.id] = $0 })) {
+                                Text("未判断").tag(nil as CheckResult?)
+                                ForEach(CheckResult.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                            }.pickerStyle(.segmented).labelsHidden()
+                        }
+                        Divider()
+                    }
+                    if let summary = moments[i].checkSummary {
+                        Text(summary).fontWeight(.semibold).foregroundStyle(Color.rinkAccent)
+                    }
+                    if goal.topic.kind == .technique && goal.topic == moments[i].topic {
+                        Label("本场目标 · " + goal.label, systemImage: "target").font(.callout).foregroundStyle(Color.rinkAccent)
+                        Picker("做到了吗", selection: $moments[i].outcome) {
+                            Text("未判断").tag(nil as MomentOutcome?)
+                            ForEach(MomentOutcome.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                        }.pickerStyle(.segmented)
+                    }
+                    TextField("结论：下次只改一件事", text: $moments[i].conclusion, axis: .vertical)
+                        .textFieldStyle(.roundedBorder).lineLimit(2...4)
+                } else {
+                    Text("在要检验的动作附近新建一个观察点，再逐条判断。结果计入成长档案。")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Text(session.reference == nil
+                     ? "用 ½× 或 ¼× 连续播放整段动作，看完再判断，不必逐帧。可添加个人历史片段或示范作对照。"
+                     : "分别调整两侧起点，再同步播放，对比同一个动作阶段。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            .help("从全身可见的定位点中等间隔取样。角度是二维投影值，受拍摄方向影响。")
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+        .onChange(of: activeMoment?.id) { _, _ in
+            if let topic = activeMoment?.topic, let item = topic.technique, item.rawValue != record.focus {
+                record.focus = item.rawValue
+            }
         }
     }
 }

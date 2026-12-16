@@ -1,5 +1,7 @@
 import SwiftUI
 
+/// Controls for the staged review: which stage, how to play it, the game state
+/// and our attack direction. The explanation itself is shown on the board.
 struct StagePanel: View {
     let report: StageReport
     let time: Double
@@ -8,46 +10,55 @@ struct StagePanel: View {
     let preparing: Bool
     let message: String
     let replaying: Bool
+    @Binding var playAll: Bool
     let onChange: (ReviewSettings) -> Void
     let onSelect: (ReviewStage, Bool) -> Void
+    let onStep: (Int) -> Void
     let onReview: () -> Void
     let onCancel: () -> Void
     @EnvironmentObject private var ai: AIService
-    @RinkState private var explain = false
     @RinkState private var confirm = false
 
     private var stage: ReviewStage? { report.current(at:time) }
     private var possible: Int { report.stages.filter { !$0.options.isEmpty }.count }
     private var verdicts: Int { report.settings.response?.decisions.count ?? 0 }
-    private var identity: String { number.isEmpty ? "目标球员" : "#"+number }
+    private var states: [Int: RinkPossession] { report.settings.effective() }
 
     var body: some View {
         VStack(alignment:.leading,spacing:7) {
             HStack(spacing:7) {
-                Text(identity + " 分段复盘").fontWeight(.semibold)
+                Text("分段").fontWeight(.semibold)
                 ForEach(report.stages) { candidate in
+                    let state = states[candidate.id] ?? .unknown
                     Button {
                         onSelect(candidate,false)
                     } label: {
                         HStack(spacing:4) {
+                            Circle().fill(state.tint).frame(width:7,height:7)
                             Text("\(candidate.id)").fontWeight(.bold)
-                            Text(candidate.start.formatted(.number.precision(.fractionLength(1)))+"s")
-                                .monospacedDigit().font(.caption)
                         }
                         .foregroundStyle(candidate.id == stage?.id ? Color.white : Color.primary)
-                        .padding(.horizontal,7).padding(.vertical,4)
+                        .padding(.horizontal,8).padding(.vertical,4)
                         .background(candidate.id == stage?.id ? Color.rinkAccent : Color.secondary.opacity(0.11),
                                     in:RoundedRectangle(cornerRadius:5))
                     }
                     .buttonStyle(.plain)
-                    .help(String(format:"%.2f–%.2f 秒 · ",candidate.start,candidate.end) + candidate.title)
+                    .help(String(format:"%.1f–%.1f 秒 · ",candidate.start,candidate.end) + state.rawValue + " · " + candidate.title)
                 }
+                Divider().frame(height:18)
+                Button { onStep(-1) } label: { Image(systemName:"backward.end.fill") }
+                    .help("上一段").disabled(report.stages.first.map { $0.id == stage?.id || time < $0.start } ?? true)
+                Button {
+                    if let stage { onSelect(stage,true) } else { onStep(1) }
+                } label: {
+                    Label(replaying ? "暂停" : "播放本段",systemImage:replaying ? "pause.fill" : "play.fill")
+                }.help("从本段起点播放，到段尾自动暂停")
+                Button { onStep(1) } label: { Label("下一段",systemImage:"forward.end.fill") }
+                    .disabled(report.stages.last.map { $0.id == stage?.id || time > $0.end } ?? true)
+                    .help("跳到下一段并播放，到段尾暂停")
+                Toggle("连续播放全程",isOn:$playAll).toggleStyle(.checkbox)
+                    .help("打开后从头到尾连续播放，不在段尾暂停；说明卡随播放切换。")
                 Spacer(minLength:0)
-                if let stage {
-                    Button(replaying ? "暂停本段" : "回放本段",systemImage:replaying ? "pause.fill" : "play.fill") {
-                        onSelect(stage,true)
-                    }
-                }
                 if busy {
                     ProgressView().controlSize(.small)
                     Button("取消分析",action:onCancel)
@@ -57,45 +68,35 @@ struct StagePanel: View {
                         .disabled(preparing || possible == 0)
                 }
             }.lineLimit(1)
-            HStack(spacing:8) {
-                Picker("我方",selection:Binding(get:{report.settings.direction},set:{ direction in
+            HStack(spacing:10) {
+                Picker("我方进攻",selection:Binding(get:{report.settings.direction},set:{ direction in
                     var value = report.settings
                     value.direction = direction
                     value.response = nil
                     onChange(value)
                 })) {
                     ForEach(AttackDirection.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-                }.frame(width:134)
+                }.frame(width:170)
                 if let stage {
-                    Picker("本段球权",selection:Binding(get:{report.settings.possessions[stage.id] ?? .unknown},set:{ possession in
+                    Picker("第 \(stage.id) 段状态",selection:Binding(get:{ states[stage.id] ?? .unknown },set:{ state in
                         var value = report.settings
-                        value.possessions[stage.id] = possession
+                        value.possessions[stage.id] = state
                         value.response = nil
                         onChange(value)
                     })) {
                         ForEach(RinkPossession.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-                    }.frame(width:162)
-                    let verdict = report.decision(stage)
-                    Text(verdict == nil ? "本机推演" : "AI 建议")
-                        .font(.caption.bold()).padding(.vertical,3).padding(.horizontal,6)
-                        .background(Color.rinkAccent.opacity(0.14),in:RoundedRectangle(cornerRadius:4))
-                    Text(verdict?.cue ?? stage.title).fontWeight(.semibold)
-                    Spacer(minLength:0)
-                    Button("看站位与理由") { explain = true }
-                        .buttonStyle(.link)
-                        .popover(isPresented:$explain) { explanation(stage) }
+                    }.frame(width:200)
+                    if report.settings.inherited(stage.id) {
+                        Text("沿用上一段").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text((states[stage.id] ?? .unknown).priority).foregroundStyle(.secondary)
                 }
+                Spacer(minLength:0)
             }.disabled(busy || preparing).lineLimit(1)
             if !message.isEmpty {
                 Text(message).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
-            } else if let stage {
-                let verdict = report.decision(stage)
-                Text(verdict?.comparison ?? stage.comparison)
-                    .lineLimit(2).fixedSize(horizontal:false,vertical:true)
-                    .help(verdict?.reason ?? stage.reason)
-            } else {
-                Text(report.stages.isEmpty ? "未找到连续滑行的片段。请在“轨迹修正”中框选目标并追踪。" :
-                     "当前不在连续轨迹内。点上方任一阶段，查看实际滑行和建议路线。").foregroundStyle(.secondary)
+            } else if report.stages.isEmpty {
+                Text("未找到连续滑行的片段。请在“轨迹修正”中框选目标并追踪。").foregroundStyle(.secondary)
             }
         }
         .font(.callout).frame(maxWidth:.infinity,alignment:.leading)
@@ -105,30 +106,64 @@ struct StagePanel: View {
             Button("取消",role:.cancel) {}
             Button("分析各段",action:onReview)
         } message: {
-            Text("将发送匿名站位、路线、球权和进攻方向。录像、球员姓名和号码留在本机。AI 会为各段选路，说明和实际滑行的差别。球权或方向不清楚时可保留未确认。")
+            Text("将发送匿名站位、路线、各段场上状态和进攻方向。录像、球员姓名和号码留在本机。AI 会为各段选路，说明目标点的好处和与实际滑行的差别。状态不清楚时可保留未确认。")
+        }
+    }
+}
+
+/// The current stage's explanation, placed on the board away from the play so
+/// it can be read while the video runs.
+struct StageCard: View {
+    let stage: ReviewStage
+    let verdict: StageVerdict?
+    let state: RinkPossession
+    @RinkState private var open = true
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:7) {
+            HStack(spacing:6) {
+                Text("第 \(stage.id) 段").fontWeight(.bold)
+                Text(state.rawValue).font(.caption.bold()).foregroundStyle(.white)
+                    .padding(.horizontal,6).padding(.vertical,2).background(state.tint,in:Capsule())
+                Text(verdict == nil ? "本机推演" : "AI 建议").font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength:0)
+                Button { open.toggle() } label: { Image(systemName:open ? "chevron.up" : "chevron.down") }
+                    .buttonStyle(.plain).help(open ? "收起说明" : "展开说明")
+            }
+            if open {
+                Text(verdict?.cue ?? stage.title).font(.headline).fixedSize(horizontal:false,vertical:true)
+                row("局面",stage.observation,color:StageDrawing.actualColor)
+                if let verdict {
+                    row("为什么这样滑",verdict.reason,color:.primary)
+                    row("到目标点的好处",verdict.target ?? verdict.reason,color:StageDrawing.suggestedColor)
+                } else {
+                    row("到目标点的好处",stage.reason,color:StageDrawing.suggestedColor)
+                }
+                row("和实际相比",verdict?.comparison ?? stage.comparison,color:.secondary)
+            }
+        }
+        .font(.callout)
+        .padding(11)
+        .frame(width:300,alignment:.leading)
+        .background(.regularMaterial,in:RoundedRectangle(cornerRadius:10))
+        .overlay(RoundedRectangle(cornerRadius:10).stroke(state.tint.opacity(0.6),lineWidth:1.5))
+        .shadow(color:.black.opacity(0.18),radius:6,y:2)
+        .textSelection(.enabled)
+    }
+
+    private func row(_ title: String, _ text: String, color: Color) -> some View {
+        VStack(alignment:.leading,spacing:2) {
+            Text(title).font(.caption.bold()).foregroundStyle(color == .primary ? Color.secondary : color)
+            Text(text).fixedSize(horizontal:false,vertical:true).lineSpacing(2)
         }
     }
 
-    private func explanation(_ stage: ReviewStage) -> some View {
-        let verdict = report.decision(stage)
-        return ScrollView {
-            VStack(alignment:.leading,spacing:10) {
-                Text(String(format:"第 %d 段   %.2f – %.2f 秒",stage.id,stage.start,stage.end))
-                    .font(.headline).monospacedDigit()
-                Text("实际滑行").fontWeight(.semibold).foregroundStyle(.teal)
-                Text(stage.observation)
-                Text("建议 · "+stage.title).fontWeight(.semibold)
-                Text(verdict?.reason ?? stage.reason)
-                Text(verdict?.comparison ?? stage.comparison)
-                if let verdict {
-                    Divider()
-                    Text(verdict.cue).font(.headline)
-                    Text((report.settings.response?.model ?? "AI") + " · 已复盘 \(verdicts) / \(possible) 段").foregroundStyle(.secondary)
-                } else {
-                    Text("这是本机根据站位推演的备选路线。核对阵营、方向和球权后，点“AI 分析各段”查看教练点评。").foregroundStyle(.secondary)
-                }
-            }.frame(maxWidth:.infinity,alignment:.leading)
-             .textSelection(.enabled).lineLimit(nil).padding()
-        }.frame(width:375,height:300)
+    /// Put the card in the board corner farthest from the routes of this stage.
+    static func corner(for stage: ReviewStage) -> Alignment {
+        let points = stage.actual + stage.suggested
+        guard !points.isEmpty else { return .topTrailing }
+        let x = points.map(\.x).reduce(0,+) / CGFloat(points.count)
+        let y = points.map(\.y).reduce(0,+) / CGFloat(points.count)
+        return Alignment(horizontal: x < 0.5 ? .trailing : .leading, vertical: y < 0.5 ? .bottom : .top)
     }
 }

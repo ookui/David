@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 // Video and rink coordinates each run from (0,0) at top left to (1,1) at bottom right.
 // A four-point registration takes precedence over automatic landmark estimates.
@@ -235,8 +236,55 @@ struct RinkBoard: Codable, Equatable {
 
 }
 
+/// Game state from our team's side at the start of a stage. Transitions are
+/// separate states because the first strides after a turnover differ.
 enum RinkPossession: String, CaseIterable, Codable {
-    case unknown = "未确认", home = "我方控球", away = "对方控球", loose = "争抢中"
+    case unknown = "未确认", home = "进攻", away = "防守", gained = "守转攻", lost = "攻转守", loose = "争抢"
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        let legacy: [String: RinkPossession] = ["我方控球": .home, "对方控球": .away, "争抢中": .loose]
+        self = Self(rawValue: raw) ?? legacy[raw] ?? .unknown
+    }
+    /// Who holds the puck, which decides the geometry of the local routes.
+    var side: RinkPossession {
+        switch self {
+        case .gained: return .home
+        case .lost: return .away
+        default: return self
+        }
+    }
+    /// A transition lasts one stage; the next stage continues as attack or defense.
+    var after: RinkPossession { side }
+    var detail: String {
+        switch self {
+        case .unknown: return "场上状态未确认"
+        case .home: return "进攻（我方控球）"
+        case .away: return "防守（对方控球）"
+        case .gained: return "守转攻（我方刚抢回球）"
+        case .lost: return "攻转守（我方刚丢球）"
+        case .loose: return "争抢（球权未定）"
+        }
+    }
+    /// What the recommendation should prioritise in this state.
+    var priority: String {
+        switch self {
+        case .unknown: return "先确认球在哪一方。"
+        case .home: return "拉开接应角度和宽度，给持球队友一条向前的传球线。"
+        case .away: return "站在对手和本方球门之间，封住中路和传球线。"
+        case .gained: return "立刻拉开到边路或中路给出口，抢在对手回位前向前。"
+        case .lost: return "前几步先回到冰球与本方球门之间，不追身后的球。"
+        case .loose: return "靠近但不扑球，准备接应第二点或马上回位。"
+        }
+    }
+    var tint: Color {
+        switch self {
+        case .home: return Color(red: 0.16, green: 0.62, blue: 0.34)
+        case .away: return Color(red: 0.86, green: 0.26, blue: 0.24)
+        case .gained, .lost: return .orange
+        case .loose: return .purple
+        case .unknown: return .secondary
+        }
+    }
 }
 
 struct RinkQuestion {
@@ -265,7 +313,7 @@ struct RinkQuestion {
         let space = imageSpace ? "坐标为原片画面百分比，受透视和镜头运动影响，不给出绝对距离或速度" : "坐标为冰场百分比"
         var context = """
         以青少年冰球教练的口吻，用容易理解的中文讨论暂停时的决策。禁止倒推赛果或引用此刻之后的录像。只依据画面中可见的球员分析。\(space)，原点在左上，向右和向下为正。
-        决策时刻 \(String(format: "%.3f", t)) 秒。\(possession.rawValue)。关键防守人\(defendersKnown && hasOpponent ? "已标出" : "不明确")。攻防方向与分工 \(roles.isEmpty ? "未知" : roles)
+        决策时刻 \(String(format: "%.3f", t)) 秒。\(possession.detail)，此时的重点：\(possession.priority)关键防守人\(defendersKnown && hasOpponent ? "已标出" : "不明确")。攻防方向与分工 \(roles.isEmpty ? "未知" : roles)
         当前已知站位
         \(facts.isEmpty ? "没有可靠定位" : facts.joined(separator: "\n"))
         """

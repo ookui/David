@@ -7,6 +7,20 @@ struct ReviewSettings: Codable, Equatable {
     var boundaries: [Double] = []
     var response: StageResponse?
 
+    /// States as they apply to each stage: an unmarked stage continues the
+    /// previous one, and a transition becomes attack or defense afterwards.
+    func effective(count: Int = 32) -> [Int: RinkPossession] {
+        var result: [Int: RinkPossession] = [:]
+        var carry = RinkPossession.unknown
+        for id in 1...max(1, count) {
+            if let set = possessions[id] { carry = set }
+            else { carry = carry.after }
+            if carry != .unknown { result[id] = carry }
+        }
+        return result
+    }
+    func inherited(_ id: Int) -> Bool { possessions[id] == nil && effective()[id] != nil }
+
     func resolved(for stages: [ReviewStage]) -> ReviewSettings {
         let times = stages.flatMap { [$0.start,$0.end] }
         guard times != boundaries else { return self }
@@ -44,7 +58,7 @@ struct StageReport: Equatable {
         let bounds = demo ? IceZone.full.visibleIce : timeline.visible
         func analyze() -> [ReviewStage] {
             StageReview.analyze(play:play,start:start,end:end,direction:prefs.direction,
-                                visible:bounds,possessions:prefs.possessions,
+                                visible:bounds,possessions:prefs.effective(),
                                 canDisplay:{ time,point in demo || timeline.map(at:time,continuous:true).image(point) != nil })
         }
         var stages = analyze()
@@ -57,7 +71,7 @@ struct StageReport: Equatable {
         let zones = stages.map { "第\($0.id)段 " + timeline.map(at:$0.start,continuous:true).title }
         let description = demo ? "这是虚构的演示回合。" : zones.joined(separator:"，") + "。估算投影受镜头平移和透视影响。"
         let prompt = StageCoach.prompt(stages:stages,play:play,number:number,possession:.unknown,
-                                       direction:prefs.direction,context:description,possessions:prefs.possessions)
+                                       direction:prefs.direction,context:description,possessions:prefs.effective())
         // Never reapply answers to different tracks, changed roles or new geometry.
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys

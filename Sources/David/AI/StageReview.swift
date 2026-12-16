@@ -200,7 +200,9 @@ enum StageReview {
     }
 
     private struct Scene {
+        /// Who holds the puck. `phase` keeps whether it changed hands just now.
         let possession: RinkPossession
+        let phase: RinkPossession
         let direction: AttackDirection
         let visible: CGRect
         let origin: CGPoint
@@ -212,7 +214,8 @@ enum StageReview {
 
         init(play: RinkPlay, frames: [Frame], possession: RinkPossession,
              direction: AttackDirection, visible: CGRect) {
-            self.possession = possession
+            self.possession = possession.side
+            self.phase = possession
             self.direction = direction
             self.visible = visible
             let start = frames[0].point
@@ -395,7 +398,8 @@ enum StageReview {
                 value += 0.093 * (a.x * b.x + a.y * b.y) / max(1e-9, length(a) * length(b))
             }
             if let target = cover {
-                value -= 1.65 * gap(end, target)
+                // Just after losing the puck the first strides must go back.
+                value -= (phase == .lost ? 2.3 : 1.65) * gap(end, target)
             } else if possession == .loose, let puck {
                 let support = teammates.contains { gap($0, puck) < gap(origin, puck) }
                 value -= 1.25 * abs(gap(end, puck) - (support ? 0.20 : 0.09))
@@ -406,8 +410,10 @@ enum StageReview {
                     value += 0.32 * min(0.19, abs(end.y - team.y))
                 }
                 if direction != .unknown {
-                    value += (direction == .right ? 1 : -1) * (end.x - origin.x) * 1.10
+                    // Just after winning it back, get open and move up before the opponent recovers.
+                    value += (direction == .right ? 1 : -1) * (end.x - origin.x) * (phase == .gained ? 1.45 : 1.10)
                 }
+                if phase == .gained { value += 0.18 * min(0.3, abs(end.y - origin.y)) }
             } else if possession == .away {
                 // Without a known goal side, prefer an inside position.
                 value -= 0.85 * abs(end.y - 0.5)
@@ -493,7 +499,8 @@ enum StageReview {
                     compare = "两条线的中点和终点都很接近，可重点回看转身前的观察时机。"
                 }
             }
-            return RouteOption(path: path, title: title, reason: reason, comparison: compare)
+            let lead = phase == .lost ? "刚丢球，前三步先回位。" : (phase == .gained ? "刚抢回球，先给持球队友出口。" : "")
+            return RouteOption(path: path, title: title, reason: lead + reason, comparison: compare)
         }
     }
 }

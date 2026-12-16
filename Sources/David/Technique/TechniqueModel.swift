@@ -68,22 +68,78 @@ struct TechniqueAngle: Codable, Equatable {
     }
 }
 
+/// A point to check while the movement plays continuously, never on a still frame.
+struct TechniqueCheckpoint: Identifiable, Equatable {
+    let id: String
+    let text: String
+    let look: String
+}
+
+/// Core hockey technique items. Each is judged on the whole movement against a
+/// short checklist; joint angles from single frames are not used.
 enum TechniqueFocus: String, CaseIterable {
-    case speed = "滑行速度"
     case posture = "滑行姿态"
-    case power = "发力协调"
+    case stance = "基本站姿"
+    case stick = "持杆姿态"
+    case defense = "防守蹬冰"
     case turn = "转向技术"
     case puck = "控球技术"
     case shot = "传射技术"
 
     var question: String {
         switch self {
-        case .speed: return "以两条距离已知的标线为起终点，测量平均滑行速度。"
-        case .posture: return "在同一支撑阶段，比较膝关节屈伸、躯干倾角和髋部高度。"
-        case .power: return "从蹬冰到收腿，观察髋、膝的伸展顺序与摆臂节奏。"
-        case .turn: return "从入弯到出弯，比较转头时机、重心转移和两脚交替。"
-        case .puck: return "带球变向时，观察视线、球与身体的距离和脚下节奏。"
-        case .shot: return "传球或射门前后，观察引杆时机、重心转移和随挥方向。"
+        case .posture: return "连续看几次蹬冰：身体够不够低，蹬冰和收腿是否完整。"
+        case .stance: return "停下准备或等待时，是否随时能向任一方向出发。"
+        case .stick: return "滑行和准备时，杆是否在身前、贴冰、随时能接球。"
+        case .defense: return "后退滑行和转身时，是否坐得低、两脚连续蹬冰、杆封住前方。"
+        case .turn: return "从入弯到出弯，转头、压刃和交叉步是否连贯。"
+        case .puck: return "带球时，抬头、球的位置和手腕动作是否到位。"
+        case .shot: return "传球或射门前后，重心转移和随挥方向是否到位。"
+        }
+    }
+
+    var checkpoints: [TechniqueCheckpoint] {
+        func c(_ id: String, _ text: String, _ look: String) -> TechniqueCheckpoint {
+            TechniqueCheckpoint(id: rawValue + "." + id, text: text, look: look)
+        }
+        switch self {
+        case .posture: return [
+            c("knee", "膝盖弯曲，身体压低", "从侧面看，膝盖在脚尖上方附近，不是直腿滑"),
+            c("back", "上身前倾，背部平直", "胸口朝前下方，不弓背、不直立"),
+            c("push", "蹬冰向侧后方，腿完全伸直", "每一步都把腿蹬到伸直，不是向正后方刨冰"),
+            c("recover", "收腿回到身体正下方", "收回的脚经过身体下方，再开始下一步"),
+            c("head", "抬头看前方", "滑行时视线在前方，不盯着冰面")]
+        case .stance: return [
+            c("width", "两脚略宽于肩", "两脚分开，站得稳，被碰也不容易倒"),
+            c("bend", "屈膝屈髋，重心在前脚掌", "随时能起步，脚跟不压死"),
+            c("back", "背直、头抬起", "看得到球和对手，不低头"),
+            c("ready", "杆刃贴冰在身前", "准备接球或封堵，杆不离冰乱晃")]
+        case .stick: return [
+            c("grip", "上手握在杆端，下手约一臂距离", "两手间距合适，下手不贴着上手"),
+            c("blade", "杆刃贴冰、在身体前方", "接球前杆面已经准备好"),
+            c("arms", "手臂离开身体，可以活动", "肘部不夹紧身体"),
+            c("eyes", "低头看杆的时间很短", "大部分时间在看场上")]
+        case .defense: return [
+            c("sit", "坐得低，背直", "像坐在椅子上，膝盖弯，上身不后仰"),
+            c("ccut", "两脚交替做 C 字蹬冰", "左右脚轮流向外画弧，后滑有速度"),
+            c("balance", "重心在两脚之间，不后仰", "后滑时身体稳定，不左右大幅摆动"),
+            c("stick", "杆在身前，封住传球和来人方向", "杆刃贴冰，对着持球人"),
+            c("pivot", "转身（开胯）时不停顿", "从后滑转为前滑时，速度不掉、不站起来")]
+        case .turn: return [
+            c("look", "先转头看去的方向", "转弯前头和肩先转过去"),
+            c("edge", "内外刃压住冰面", "身体向弯内倾斜，冰刀不打滑"),
+            c("cross", "交叉步连续", "外侧脚跨过内侧脚，不停顿"),
+            c("exit", "出弯时加速", "出弯后立刻蹬冰，不是滑行减速")]
+        case .puck: return [
+            c("head", "带球时抬头", "能看到队友和对手，不一直盯球"),
+            c("front", "球在身体前侧", "球不跑到身后或太靠脚"),
+            c("wrist", "用手腕带球，手臂放松", "拨球幅度小、节奏快"),
+            c("protect", "变向时用身体护球", "对手靠近时身体挡在对手和球之间")]
+        case .shot: return [
+            c("look", "出手前先看目标", "传球前看队友，射门前看球门"),
+            c("weight", "重心从后脚移到前脚", "出手时身体向目标方向移动"),
+            c("follow", "杆刃跟随指向目标", "出手后杆头指向传球或射门方向"),
+            c("quick", "出手快，不多余准备", "接球后不长时间拉杆")]
         }
     }
 }

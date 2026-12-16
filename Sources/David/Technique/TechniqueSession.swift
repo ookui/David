@@ -90,7 +90,7 @@ final class TechniqueLane: ObservableObject {
         if let target = subject.manual, subject.review.boxes.isEmpty {
             trackFromTap(target)
         } else {
-            sampleTrack()
+            // Angle statistics are no longer shown, so no background pose sampling.
         }
     }
 
@@ -115,7 +115,6 @@ final class TechniqueLane: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             self.clearTrace()
             self.subject = TechniqueSubject(boxes: [], manual: target, local: ShiftDetector.continuousRuns(frames))
-            self.sampleTrack()
             self.refresh(at: self.player.currentTime().seconds, force: true)
         }
     }
@@ -319,26 +318,32 @@ final class TechniqueSession: ObservableObject {
         }
     }
 
-    func prepareAnalysis(record: TechniqueRecord, callback: @escaping (String, [Data], Double) -> Void) {
+    /// Frames across the movement (about two seconds) so the model judges the
+    /// motion, not a pose. The checklist decides what to look at.
+    func prepareAnalysis(focus: TechniqueFocus, checklist: String, notes: String,
+                         callback: @escaping (String, [Data], Double) -> Void) {
         guard !preparing, primary != nil else { return }
         pause()
-        let time = elapsed, lanes = self.lanes
+        let time = elapsed, lanes = self.lanes, span = self.span
         guard let primary, primary.selection(at: primary.origin + time) != nil else {
             error = "当前帧无法定位本人，请先跳到已定位的画面。"
             return
         }
         error = nil
-        var samples = [time]
-        if time >= 0.3 { samples.insert(time - 0.3, at: 0) }
-        else if span - time >= 0.3 { samples.append(time + 0.3) }
-        let focus = TechniqueFocus(rawValue: record.focus) ?? .posture
+        func offsets(_ steps: [Double]) -> [Double] {
+            var values = steps.map { min(span, max(0, time + $0)) }
+            values = values.reduce(into: [Double]()) { list, v in if !list.contains(where: { abs($0 - v) < 0.05 }) { list.append(v) } }
+            return values.sorted()
+        }
+        let mine = offsets([-0.9, -0.45, 0, 0.45, 0.9])
+        let theirs = offsets([-0.6, 0, 0.6])
         preparing = true
         preparation = Task { [weak self] in
             do {
                 var images = [Data]()
                 var lines = [String]()
                 for (index, lane) in lanes.enumerated() {
-                    for second in samples {
+                    for second in (index == 0 ? mine : theirs) {
                         let absolute = lane.origin + second
                         guard let selection = lane.selection(at: absolute) else { continue }
                         let track = lane.subject.review
@@ -349,14 +354,7 @@ final class TechniqueSession: ObservableObject {
                         let data = try await lane.reader.jpeg(time: absolute, selection: crop)
                         try Task.checkCancellation()
                         images.append(data)
-                        var line = "图\(images.count) · \(index == 0 ? "本人" : "对照") · \(TechniqueMath.clock(absolute)) · 仅分析裁切区域中央的球员"
-                        let marked = index == 0 ? record.leftAngle : record.rightAngle
-                        if let marked, abs(marked.seconds - absolute) < lane.interval / 2,
-                           let angle = marked.degrees(aspect: lane.aspect) {
-                            line += String(format: " · 手动三点测角 %.1f°", angle)
-                        }
-                        if framePose.pose != nil { line += " · 二维估测 " + framePose.message }
-                        lines.append(line)
+                        lines.append("图\(images.count) · \(index == 0 ? "本人" : "对照") · \(TechniqueMath.clock(absolute)) · 仅看裁切区域中央的球员")
                     }
                     if index == 0 && images.isEmpty {
                         self?.preparing = false
@@ -364,16 +362,13 @@ final class TechniqueSession: ObservableObject {
                         return
                     }
                 }
-                if let speed = record.speed, let seconds = record.measuredSeconds {
-                    lines.append(String(format: "本人手动计时 %.3f 秒，通过 %@ 米，均速 %.2f 米/秒。", seconds, record.distance, speed))
-                }
-                if !record.notes.isEmpty { lines.append("用户记录了以下观察。\n" + record.notes) }
                 let prompt = """
-                请用中文给青少年冰球运动员做一次\(focus.rawValue)复盘。\(focus.question)
+                你是青少年冰球技术教练。按时间顺序看以下连续画面，检验“\(focus.rawValue)”。\(focus.question)
                 \(lines.joined(separator: "\n"))
-                只描述以上画面能验证的动作，分开写观察与推测。对照组仅作动作参考，说明机位和阶段差异。
-                二维关节角仅供参考，不从静帧推算力量、冰面距离或真实速度。无法分辨球员或冰球时明确指出。
-                给出一条最值得练习的动作、一项适龄练习及下次复看的检查点。
+                逐条判断下面的要点，每条写“对 / 不对 / 看不清”和一句依据。看的是整个连续动作，不要报关节角度或单帧细节，不从画面推算力量、距离或速度。
+                \(checklist)
+                \(notes.isEmpty ? "" : "家长或教练已记录：\n" + notes)
+                最后给出：最需要改的一项、一个适合 9–12 岁孩子的冰上练习，以及下次复看时的检查方法。对照画面只作动作参考，说明机位和阶段差异。无法分辨球员时明确指出。
                 """
                 try Task.checkCancellation()
                 self?.preparing = false

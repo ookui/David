@@ -52,6 +52,8 @@ struct RinkView: View {
     @RinkState private var responseMessage = ""
     @RinkState private var stopAt: Double?
     @RinkState private var routeComparison = true
+    /// Staged review plays one stage at a time unless the whole clip is wanted.
+    @RinkState private var playAll = false
     private var iceMap: IceMap { timeline.map(at:t) }
     private var live: RinkPlay { single ?? recorded }
     private var stage: ReviewStage? {
@@ -142,6 +144,7 @@ struct RinkView: View {
             else {
                 status
                 tools
+                if coaching { stagePanel }
             }
             HStack(spacing: 10) {
                 if videoVisible { videoPanel }
@@ -151,7 +154,6 @@ struct RinkView: View {
             .frame(maxWidth:.infinity,maxHeight:.infinity)
             .frame(minHeight:188)
             if coaching && draft == nil {
-                stagePanel
                 if !notice.isEmpty || !failure.isEmpty || lostFocus != nil || currentAdvice != nil || tool != .move { hint }
             } else { hint }
             transport.disabled(draft != nil)
@@ -171,7 +173,15 @@ struct RinkView: View {
                 player.seek(max(start, limit - 0.001))
             }
         }
-        .onChange(of:player.playing) { _,active in if !active { stopAt = nil } }
+        .onChange(of:player.playing) { _,active in
+            if !active { stopAt = nil }
+            else if coaching && !playAll && stopAt == nil && draft == nil {
+                // Play the stage under the playhead, or the next one, and stop at its end.
+                if let current = report.current(at:t), t < current.end - 0.05 { stopAt = current.end }
+                else if let next = report.stages.first(where: { $0.start > t - 0.01 }) { stopAt = next.end }
+            }
+        }
+        .onChange(of:playAll) { _,all in if all { stopAt = nil } }
         .onChange(of:boxes) { _,_ in updateProjection() }
         .onChange(of:marker) { _,value in player.setMarker(value) }
         .onChange(of:registered?.id) { _,_ in refreshSingleFrame() }
@@ -458,6 +468,13 @@ struct RinkView: View {
                             if draft?.needsVideo == false { draft?.ice.append(p) }
                        },advice:currentAdvice?.onIce(iceMap),lastKnown:lostFocus,stage:stage)
                 .padding(.horizontal,5)
+                .overlay(alignment:stage.map(StageCard.corner) ?? .topTrailing) {
+                    if coaching, !comparison, let stage {
+                        StageCard(stage:stage,verdict:report.decision(stage),
+                                  state:report.settings.effective()[stage.id] ?? .unknown)
+                            .padding(10)
+                    }
+                }
             HStack(spacing:9) {
                 if coaching {
                     Capsule().fill(StageDrawing.actualColor).frame(width:20,height:3)
@@ -723,14 +740,24 @@ struct RinkView: View {
         }
     }
 
+    private func stepStage(_ offset: Int) {
+        let stages = report.stages
+        guard !stages.isEmpty else { return }
+        let index: Int
+        if let current = report.current(at:t), let i = stages.firstIndex(of:current) { index = i + offset }
+        else { index = offset > 0 ? (stages.firstIndex { $0.start > t } ?? stages.count) : ((stages.lastIndex { $0.end < t } ?? -1)) }
+        guard stages.indices.contains(index) else { return }
+        selectStage(stages[index],play:offset > 0)
+    }
+
     private func selectStage(_ stage: ReviewStage, play: Bool) {
-        if play && stopAt != nil && player.playing { player.pause(); stopAt = nil; return }
+        if play && player.playing { player.pause(); stopAt = nil; return }
         routeComparison = true
         showArrows = false
         selected = RinkToken.hero
         tool = .move
         notice = ""
-        stopAt = play ? stage.end : nil
+        stopAt = play && !playAll ? stage.end : nil
         player.seek(stage.start,resume:play)
     }
 
@@ -745,9 +772,11 @@ struct RinkView: View {
             StagePanel(report:report,time:t,number:number,
                        busy:reviewCall != nil, preparing:calculating || analysisProgress != nil || mapping,
                        message:reviewCall != nil ? "正在对比各段站位和滑行路线…" : responseMessage,
-                       replaying:stopAt != nil && player.playing,
+                       replaying:player.playing,
+                       playAll:$playAll,
                        onChange:{ prefs in player.pause(); board.review = prefs },
                        onSelect:selectStage,
+                       onStep:stepStage,
                        onReview:{ player.pause(); responseMessage = ""; reviewCall = UUID() },
                        onCancel:{ reviewCall = nil; responseMessage = "" })
         }

@@ -138,6 +138,18 @@ enum StageDrawing {
             layer.fill(dot,with:.color(actualColor))
             layer.stroke(dot,with:.color(.white),lineWidth:1.4)
         }
+        // Mark where the suggestion ends so its explanation has a place on the board.
+        if !protectSkates, proposed != nil, let last = stage.suggested.last, let q = project(last) {
+            let r = 9*scale
+            layer.stroke(Path(ellipseIn:CGRect(x:q.x-r,y:q.y-r,width:2*r,height:2*r)),
+                         with:.color(suggestedColor),style:StrokeStyle(lineWidth:2*scale,dash:[3*scale,2.5*scale]))
+            let label = layer.resolve(Text("目标").font(.system(size:10.5*scale,weight:.bold)).foregroundColor(ink))
+            let size = label.measure(in:CGSize(width:200,height:40))
+            let box = CGRect(x:q.x-size.width/2-4*scale,y:q.y-r-size.height-5*scale,
+                             width:size.width+8*scale,height:size.height+3*scale)
+            layer.fill(Path(roundedRect:box,cornerRadius:4*scale),with:.color(suggestedColor))
+            layer.draw(label,at:CGPoint(x:box.midX,y:box.midY))
+        }
         if let p = proposed?.current {
             let r = 5.2*scale
             var diamond = Path()

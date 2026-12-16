@@ -171,13 +171,16 @@ struct GrowthView: View {
                     if let o = m.outcome { Text(o.rawValue).font(.caption).foregroundStyle(o == .done ? Color.teal : Color.orange) }
                     if c.status != .kept { Text(c.status.rawValue).font(.caption).foregroundStyle(.secondary) }
                 }
+                if let summary = m.checkSummary {
+                    let wrong = m.checklist.filter { m.checks[$0.id] == .wrong }.map(\.text)
+                    Text("清单    " + summary + (wrong.isEmpty ? "" : " · 需改：" + wrong.joined(separator: "、")))
+                }
                 if !m.childChoice.isEmpty { Text("孩子    " + m.childChoice) }
                 if !m.coachQuestion.isEmpty { Text("问题    " + m.coachQuestion) }
                 if !m.coachReply.isEmpty { Text("教练    " + m.coachReply) }
                 let ai = c.notes.filter { $0.moment == m.id }.count
                 if ai > 0 { Text("AI 回答 \(ai) 条").font(.caption).foregroundStyle(.secondary) }
                 if !m.conclusion.isEmpty { Text("结论    " + m.conclusion).fontWeight(.medium).foregroundStyle(Color.rinkAccent) }
-                if m.topic.kind == .technique, let speed = c.technique.speed { Text(String(format:"区间平均速度    %.2f m/s",speed)) }
             }.textSelection(.enabled)
             Spacer()
             if let other = comparison(g,c,m) {

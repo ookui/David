@@ -240,8 +240,9 @@ struct GameWorkspace: View {
                 .filter { $0.id != c.id.uuidString }.sorted { a,b in
                     wanted.contains { a.title.contains($0.rawValue) } && !wanted.contains { b.title.contains($0.rawValue) }
                 }
-            TechniqueView(clip:TechniqueClip(id:c.id.uuidString,title:"\(game.name) · \(movie.label)\(game.number.isEmpty ? "" : " #" + game.number)",url:movie.url,start:c.start,end:c.end,boxes:c.boxes,number:game.number),references:refs,record:link.technique) { text,images,time in
-                store.ask(game,c,time:time,context:text,title:"个人技术分析",images:images)
+            TechniqueView(clip:TechniqueClip(id:c.id.uuidString,title:"\(game.name) · \(movie.label)\(game.number.isEmpty ? "" : " #" + game.number)",url:movie.url,start:c.start,end:c.end,boxes:c.boxes,number:game.number),references:refs,record:link.technique,
+                          moments:link.moments,momentID:$store.momentID,goal:game.goal) { text,images,time,moment in
+                store.ask(game,c,time:time,context:text,title:"技术检验",images:images,moment:moment)
             }
         } else {
             RinkView(url:movie.url,start:c.start,end:c.end,boxes:c.boxes,number:game.number,

@@ -42,15 +42,12 @@ struct TechniquePane: View {
             default: return "点按最后一点，例如踝关节"
             }
         }
-        if let angle = displayedAngle?.degrees(aspect: lane.aspect) {
-            return String(format: "手动测角 %.1f°", angle)
-        }
         if lane.finding { return "正在跟踪点选的球员…" }
-        if track.rect(at: time) != nil && track.foot(at: time) == nil { return "未见完整身体，暂停测角" }
+        if track.rect(at: time) != nil && track.foot(at: time) == nil { return "只见上身" }
         if lane.selection(at: time) == nil {
             return track.boxes.isEmpty ? "请点按目标球员髋部" : "此帧没有可靠定位，暂停显示"
         }
-        return snapshot?.message ?? (playing ? "跟随所选球员" : "读取关节…")
+        return playing ? "跟随所选球员" : (snapshot == nil ? "读取画面…" : "已定位目标")
     }
 
     var body: some View {
@@ -62,26 +59,6 @@ struct TechniquePane: View {
                 if manual != nil {
                     Button { onTarget(nil) } label: { Image(systemName: "scope") }
                         .buttonStyle(.plain).foregroundStyle(tint).help("清除手动定位")
-                }
-                Button {
-                    if draft == nil {
-                        onPause()
-                        draft = TechniqueAngle(seconds: time)
-                    } else { draft = nil }
-                } label: {
-                    Label(draft == nil ? "测角" : "取消", systemImage: "angle")
-                }
-                .controlSize(.small)
-                .help("依次点按三个位置，第二点为角的顶点。每侧保存最近一次测量。")
-                if let measurement {
-                    Menu {
-                        Button("回到测量帧 \(TechniqueMath.clock(measurement.seconds))") { onJump(measurement.seconds) }
-                            .disabled(measurement.seconds < lane.origin)
-                        Button("清除测量") { onMeasure(nil) }
-                    } label: {
-                        Image(systemName: "ruler")
-                    }
-                    .menuStyle(.borderlessButton).fixedSize()
                 }
                 Button {
                     onPause()

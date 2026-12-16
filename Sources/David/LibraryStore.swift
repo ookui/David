@@ -596,7 +596,22 @@ final class LibraryStore: ObservableObject {
         }
     }
     func ask(_ match: Match, _ clip: Highlight, time: Double, context: String = "",
-             title: String = "AI 战术复盘", images: [Data]? = nil, tactical: TacticalContext? = nil) {
+             title: String = "AI 战术复盘", images: [Data]? = nil, tactical: TacticalContext? = nil,
+             moment chosen: UUID? = nil) {
+        // Every question belongs to a moment. Without one near this time, add it
+        // so the answer shows up with the conclusion and in the growth record.
+        var clip = clip
+        if (chosen.flatMap { id in clip.moments.first { $0.id == id } }) == nil, clip.moment(near: time) == nil,
+           clip.start <= time, time <= clip.end {
+            let topic: Topic = images != nil ? (Topic(rawValue: clip.technique.focus) ?? .none)
+                                             : (match.goal.topic.kind == .tactic ? match.goal.topic : .none)
+            let added = Moment(time: time, topic: topic)
+            edit(match.id, clip.id) { c in
+                c.moments.append(added)
+                c.moments.sort { $0.time < $1.time }
+            }
+            clip.moments.append(added)
+        }
         let role = clip.role.isEmpty ? match.role : clip.role
         let isTech = images != nil
         var focus = tactical
@@ -610,7 +625,7 @@ final class LibraryStore: ObservableObject {
         }
         let task = isTech ? "根据提供的画面和测量值，比较同一动作阶段，指出一个可改善的动作、练习方式和判断改进的依据。避免推测肌肉发力、伤病或把成年运动员的角度当作儿童标准。" :
             "只根据决策时刻及之前的站位和分工分析。先判断球员能看到什么、能否接应，以及对手是否能封住路线。关键信息不足时，先问孩子一两个具体问题。信息足够时，给出一个首选动作、理由及风险。区分实际站位和假设路线。"
-        let moment = clip.moment(near: time)
+        let moment = chosen.flatMap { id in clip.moments.first { $0.id == id } } ?? clip.moment(near: time)
         let fallback = (moment?.coachQuestion.isEmpty ?? true) ? (moment?.topic ?? .none).question : moment?.coachQuestion ?? ""
         var text = """
         你是青少年冰球教练。用简短中文回答，区分画面证据和推测。\(match.demo ? "本次为虚构战术演示。" : "")

@@ -305,6 +305,13 @@ struct ReviewDesk: View {
                 }
             }
             Text(current.topic.question).font(.callout).lineSpacing(3).fixedSize(horizontal:false,vertical:true)
+            if current.topic.kind == .technique {
+                HStack {
+                    Text(current.checkSummary.map { "清单 · " + $0 } ?? "尚未逐项检验").font(.callout)
+                    Spacer()
+                    Button("逐项检验") { store.momentID = current.id; store.section = .technique }
+                }
+            }
             TextField("孩子先说自己的选择或感受",text:m.childChoice,axis:.vertical).lineLimit(2...6)
             TextField("本段位置与分工",text:$clip.role,prompt:Text(game.role.isEmpty ? "本段位置与分工" : game.role))
             Picker("做到了吗",selection:m.outcome) {
