@@ -64,6 +64,8 @@ final class LibraryStore: ObservableObject {
     /// The tactics mode reopened by the “战术复盘” tab.
     private(set) var lastTactics: SectionID = .coach
     @Published var editor: MatchDraft?
+    /// The session whose merge dialog is open.
+    @Published var merging: Match?
     @Published var prompt: PromptDraft?
     @Published var exportOpen = false
     @Published var message: String?
@@ -285,6 +287,73 @@ final class LibraryStore: ObservableObject {
         section = .library
         save()
     }
+    /// Combine several sessions of the same game (one file per period, or a
+    /// game filmed in parts) into the first one. Recordings keep their clips,
+    /// verification, moments, tactics and technique records.
+    func merge(_ ids: [UUID], name: String) {
+        let parts = ids.compactMap { id in archive.matches.first { $0.id == id } }
+        guard parts.count > 1, var target = parts.first else { return }
+        for other in parts.dropFirst() {
+            target.movies += other.movies
+            target.clips += other.clips
+            if target.goal.isEmpty { target.goal = other.goal }
+            if target.number.isEmpty { target.number = other.number }
+        }
+        target.date = parts.map(\.date).min() ?? target.date
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { target.name = trimmed }
+        target.movies = Self.relabel(target.movies, kind: target.kind)
+        let removed = Set(parts.dropFirst().map(\.id))
+        archive.matches.removeAll { removed.contains($0.id) }
+        update(target.id) { $0 = target }
+        if let id = matchID, removed.contains(id) || id == target.id { choose(target) }
+        notice = "已合并为「\(target.name)」，共 \(target.movies.count) 段录像。"
+        save()
+    }
+
+    /// Take one recording, with its clips, out into a session of its own.
+    func split(_ matchID: UUID, movie movieID: UUID) {
+        guard var game = archive.matches.first(where: { $0.id == matchID }), game.movies.count > 1,
+              let movie = game.movies.first(where: { $0.id == movieID }) else { return }
+        var single = game
+        single.id = UUID()
+        single.name = game.name + " · " + movie.label
+        single.movies = Self.relabel([movie], kind: game.kind)
+        single.clips = game.clips.filter { $0.sourceID == movieID }
+        game.movies.removeAll { $0.id == movieID }
+        game.movies = Self.relabel(game.movies, kind: game.kind)
+        game.clips.removeAll { $0.sourceID == movieID }
+        update(matchID) { $0 = game }
+        if let i = archive.matches.firstIndex(where: { $0.id == matchID }) { archive.matches.insert(single, at: i + 1) }
+        if self.matchID == matchID, movieID == self.movieID { choose(game) }
+        notice = "已将「\(movie.label)」拆为单独的一场：\(single.name)。"
+        save()
+    }
+
+    /// Add recordings to an existing session, e.g. the next period's file.
+    func attach(_ urls: [URL], to match: Match) {
+        choose(match)
+        editor = MatchDraft(value: match, urls: urls, editing: true)
+    }
+
+    /// Default names follow the play order; names the user typed are kept.
+    nonisolated static func relabel(_ movies: [MovieSource], kind: SessionKind) -> [MovieSource] {
+        let periods = ["第一节", "第二节", "第三节"]
+        func isDefault(_ label: String) -> Bool {
+            label.isEmpty || ["整场", "整段"].contains(label) || periods.contains(label) || label.hasPrefix("录像 ")
+                || label.hasPrefix("加时")
+        }
+        return movies.enumerated().map { i, movie in
+            guard isDefault(movie.label) else { return movie }
+            var copy = movie
+            if movies.count == 1 { copy.label = kind == .practice ? "整段" : "整场" }
+            else if kind != .practice && i < 3 { copy.label = periods[i] }
+            else if kind != .practice && movies.count == 4 && i == 3 { copy.label = "加时" }
+            else { copy.label = "录像 \(i + 1)" }
+            return copy
+        }
+    }
+
     func newGame(_ urls: [URL] = []) {
         var match = Match()
         if let last = archive.matches.first(where: { !$0.demo }) {

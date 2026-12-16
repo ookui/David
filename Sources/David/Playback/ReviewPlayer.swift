@@ -29,6 +29,7 @@ struct ReviewPlayer: View {
     @PlayerState private var tint = VideoStroke.Tint.gold
     @PlayerState private var draft: [CGPoint] = []
     @PlayerState private var confirmClear = false
+    @PlayerState private var shortcutOwner = "player-" + UUID().uuidString
     private var marker: PlayerMarker { PlayerMarker(boxes:boxes,number:number,visible:markerVisible) }
     private var media: ReviewMedia { ReviewMedia(url: url, start: start, end: end) }
 
@@ -57,6 +58,7 @@ struct ReviewPlayer: View {
             deck.open(newValue, at: time, marker:marker)
         }
         .onChange(of: marker) { _, value in deck.setMarker(value) }
+        .shortcuts(shortcutOwner, refresh: [track.boxes.isEmpty, deck.available]) { commands }
         .onChange(of: boxes, initial: true) { _, value in
             track = ReviewTrack(boxes: value)
         }
@@ -175,6 +177,27 @@ struct ReviewPlayer: View {
             }
     }
 
+    private static let speeds = [0.125, 0.25, 0.5, 0.75, 1, 1.5, 2]
+
+    private var commands: [DavidCommand: () -> Void] {
+        guard deck.available else { return [:] }
+        var map: [DavidCommand: () -> Void] = [
+            .playPause: { togglePlayback() },
+            .frameBack: { step(-1) },
+            .frameForward: { step(1) },
+            .back5: { switchTool(.playback); deck.seek(deck.position - 5, resume: deck.playing) },
+            .forward5: { switchTool(.playback); deck.seek(deck.position + 5, resume: deck.playing) },
+            .slower: { deck.speed = Self.speeds.last { $0 < deck.speed - 0.001 } ?? Self.speeds[0] },
+            .faster: { deck.speed = Self.speeds.first { $0 > deck.speed + 0.001 } ?? Self.speeds.last! },
+            .mark: { deck.pause(); onBookmark(deck.position) },
+            .askAI: { deck.pause(); onAsk(deck.position) },
+            .boxSelect: { switchTool(tool == .select ? .playback : .select) },
+            .draw: { switchTool(tool == .pen || tool == .arrow ? .playback : .pen) },
+        ]
+        if !track.boxes.isEmpty { map[.markers] = { markerVisible.toggle() } }
+        return map
+    }
+
     private func switchTool(_ next: Tool) {
         draft.removeAll()
         if next != .playback { deck.pause() }
@@ -248,7 +271,7 @@ struct ReviewPlayer: View {
 
     private var transport: some View {
         HStack(spacing: 4) {
-            toolButton(deck.playing ? "pause.fill" : "play.fill", deck.playing ? "暂停" : "播放") { togglePlayback() }
+            toolButton(deck.playing ? "pause.fill" : "play.fill", deck.playing ? "暂停  空格" : "播放  空格") { togglePlayback() }
             toolButton("backward.end.fill", "上一帧  ←") { step(-1) }
             toolButton("forward.end.fill", "下一帧  →") { step(1) }
             toolButton("repeat", "循环播放", selected: deck.repeats) { deck.repeats.toggle() }
@@ -269,19 +292,19 @@ struct ReviewPlayer: View {
                 toolButton(markerVisible ? "person.crop.circle.badge.checkmark" : "person.crop.circle",
                            markerVisible ? "隐藏头顶号码和脚下圆圈" : "显示头顶号码和脚下圆圈", selected: markerVisible) { markerVisible.toggle() }
             }
-            toolButton("viewfinder", "框选球员并追踪", title: "框选", selected: tool == .select) {
+            toolButton("viewfinder", "框选球员并追踪  S", title: "框选", selected: tool == .select) {
                 switchTool(tool == .select ? .playback : .select)
             }
-            toolButton("pencil.tip", "在暂停画面画线或箭头", title: "画线", selected: tool == .pen || tool == .arrow) {
+            toolButton("pencil.tip", "在暂停画面画线或箭头  D", title: "画线", selected: tool == .pen || tool == .arrow) {
                 switchTool(tool == .pen || tool == .arrow ? .playback : .pen)
             }
             markerMenu
             Spacer(minLength: 2)
-            toolButton("bookmark", "在此刻标记观察点", title: "标记") {
+            toolButton("bookmark", "在此刻标记观察点  M", title: "标记") {
                 deck.pause()
                 onBookmark(deck.position)
             }
-            toolButton("sparkles", "暂停并向 AI 提问", title: "AI 提问", selected: true) {
+            toolButton("sparkles", "暂停并向 AI 提问  A", title: "AI 提问", selected: true) {
                 deck.pause()
                 onAsk(deck.position)
             }

@@ -155,6 +155,14 @@ struct TechniqueView: View {
     }
 
     private var transport: some View {
+        transportRow.shortcuts("technique", refresh: 0) {
+            [.playPause: { session.playing ? session.pause() : session.play() },
+             .frameBack: { session.step(-1) },
+             .frameForward: { session.step(1) }]
+        }
+    }
+
+    private var transportRow: some View {
         HStack(spacing: 10) {
             Button { session.seek(0) } label: { Image(systemName: "backward.end.fill") }
                 .help("回到对齐起点")

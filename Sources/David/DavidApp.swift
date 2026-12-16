@@ -14,6 +14,7 @@ struct DavidApp: App {
     var body: some Scene {
         Window("David", id:"home") {
             Workspace()
+                .background(MainWindowReader())
                 .environmentObject(store).environmentObject(ai)
                 .frame(minWidth:1120,minHeight:725)
                 .onAppear {
@@ -25,24 +26,53 @@ struct DavidApp: App {
                 .onReceive(NotificationCenter.default.publisher(for:NSApplication.willResignActiveNotification)) { _ in store.save() }
         }
         .defaultSize(width:1360,height:860)
-        .commands {
-            SidebarCommands()
-            CommandGroup(replacing:.newItem) {
-                Button("导入比赛或训练录像…") { store.newGame() }
-                    .keyboardShortcut("o").disabled(store.editor != nil || store.readFailure != nil || store.busy != nil)
-                Button("导出个人回放…") { store.exportOpen = true }
-                    .keyboardShortcut("e").disabled(store.clip == nil || store.busy != nil)
-            }
-            CommandMenu("复盘") {
-                ForEach(Array(SectionID.allCases.enumerated()),id:\.element) { i,s in
-                    Button(s.isClipPage ? "片段 · " + s.rawValue : s.rawValue) { store.section = s }
-                        .keyboardShortcut(KeyEquivalent(Character(String(i+1))),modifiers:.command)
+        .commands { DavidCommands(store: store) }
+        Window("快捷键", id: "shortcuts") { ShortcutOverview() }
+            .windowResizability(.contentSize)
+        Settings {
+            DavidSettingsView().environmentObject(store).environmentObject(ai)
+        }
+    }
+}
+/// One menu for everything that has a key: import and export, the pages, and
+/// every playback, tactics, review and clip command.
+struct DavidCommands: Commands {
+    @ObservedObject var store: LibraryStore
+    @ObservedObject var shortcuts = Shortcuts.shared
+    @Environment(\.openWindow) private var openWindow
+    var body: some Commands {
+        SidebarCommands()
+        CommandGroup(replacing: .newItem) {}
+        CommandMenu("操作") {
+            Button("导入比赛或训练录像…") { store.newGame() }
+                .keyboardShortcut("o").disabled(store.editor != nil || store.readFailure != nil || store.busy != nil)
+            Button("导出个人回放…") { store.exportOpen = true }
+                .keyboardShortcut("e").disabled(store.clip == nil || store.busy != nil)
+            Button("添加录像到当前比赛…") {
+                if let g = store.current { let files = store.pickMovies(); if !files.isEmpty { store.attach(files, to: g) } }
+            }.disabled(store.current == nil || store.current?.demo == true || store.busy != nil)
+            Button("把当前比赛与其他录像合并…") { store.merging = store.current }
+                .disabled(store.current.map { g in g.demo || !store.archive.matches.contains { $0.id != g.id && $0.kind == g.kind && !$0.demo } } ?? true || store.busy != nil)
+            Divider()
+            Section("页面") {
+                ForEach(Array(SectionID.allCases.enumerated()), id: \.element) { i, s in
+                    Button(s.isClipPage ? "片段 · " + s.title : s.title) { store.section = s }
+                        .keyboardShortcut(KeyEquivalent(Character(String(i + 1))), modifiers: .command)
                         .disabled(!store.canOpen(s))
                 }
             }
-        }
-        Settings {
-            DavidSettingsView().environmentObject(store).environmentObject(ai)
+            ForEach(DavidCommand.Group.allCases, id: \.self) { group in
+                Divider()
+                Section(group.rawValue) {
+                    ForEach(DavidCommand.allCases.filter { $0.group == group }) { command in
+                        Button(command.title) { shortcuts.run(command) }
+                            .keyboardShortcut(command.key, modifiers: command.modifiers)
+                            .disabled(!shortcuts.available.contains(command))
+                    }
+                }
+            }
+            Divider()
+            Button("快捷键一览") { openWindow(id: "shortcuts") }.keyboardShortcut("/")
         }
     }
 }
@@ -146,6 +176,7 @@ struct Workspace: View {
             }
         }
         .sheet(item:$store.editor) { draft in ImportDialog(draft:draft) }
+        .sheet(item:$store.merging) { g in MergeDialog(origin:g).environmentObject(store) }
         .sheet(isPresented:$store.exportOpen) { if let g = store.current { ExportDialog(game:g) } }
         .sheet(item:$store.prompt) { draft in AIReviewDialog(draft:draft) }
         .alert("David",isPresented:Binding(get:{ store.message != nil },set:{ if !$0 {store.message = nil} })) {
@@ -239,7 +270,7 @@ struct ClipSwitcher: View {
     var body: some View {
         HStack(spacing:4) {
             Button { step(-1) } label: { Image(systemName:"chevron.left") }
-                .disabled((index ?? 0) <= 0).help("上一个片段")
+                .disabled((index ?? 0) <= 0).help("上一个片段  ⌘[")
             Menu {
                 ForEach(Array(list.enumerated()),id:\.element.id) { i,item in
                     Button("\(i+1). \(game.source(item.sourceID)?.label ?? "") \(item.range) · \(item.status.rawValue)\(item.favorite ? " ★" : "")") {
@@ -251,10 +282,16 @@ struct ClipSwitcher: View {
                     .monospacedDigit()
             }.fixedSize()
             Button { step(1) } label: { Image(systemName:"chevron.right") }
-                .disabled(index.map { $0 >= list.count - 1 } ?? true).help("下一个片段")
+                .disabled(index.map { $0 >= list.count - 1 } ?? true).help("下一个片段  ⌘]")
             Button { store.edit(game.id,clip.id) { $0.favorite.toggle() } } label: {
                 Image(systemName:clip.favorite ? "star.fill" : "star").foregroundStyle(clip.favorite ? Color.yellow : Color.secondary)
-            }.help("收藏这个片段")
+            }.help("收藏这个片段  F")
+        }
+        .shortcuts("clips", refresh:[clip.id.uuidString, "\(index ?? -1)/\(list.count)"]) {
+            var map: [DavidCommand: () -> Void] = [.favorite: { store.edit(game.id,clip.id) { $0.favorite.toggle() } }]
+            if let i = index, i > 0 { map[.previousClip] = { step(-1) } }
+            if let i = index, i < list.count - 1 { map[.nextClip] = { step(1) } }
+            return map
         }
     }
     private func step(_ offset: Int) {

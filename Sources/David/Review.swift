@@ -47,8 +47,8 @@ struct SourceView: View {
                         store.ask(game,c,time:t)
                     }, advice: game.clips.filter { $0.sourceID == movie.id && $0.status != .excluded }.flatMap { $0.board.videoAdvice })
                 HStack {
-                    Button(a.map { "起点  " + clock($0) } ?? "设为起点") { a = time }
-                    Button(b.map { "终点  " + clock($0) } ?? "设为终点") { b = time }
+                    Button(a.map { "起点  " + clock($0) } ?? "设为起点") { a = time }.help("设为起点  I")
+                    Button(b.map { "终点  " + clock($0) } ?? "设为终点") { b = time }.help("设为终点  O")
                     Button("保存选段") {
                         if let a, let b, b > a { store.capture(game,movie,at:(a+b)/2,bounds:a...b) }
                     }.disabled((b ?? 0)-(a ?? movie.duration) < 0.15)
@@ -59,6 +59,7 @@ struct SourceView: View {
                     .foregroundStyle(.secondary).font(.callout).lineLimit(3)
                     .help("背号看不清时，暂停并框选球员，可向前后各追踪 12 秒。")
             }.padding(18).frame(maxWidth:.infinity,maxHeight:.infinity)
+            .shortcuts("source", refresh:movie.id) { [.setStart: { a = time }, .setEnd: { b = time }] }
             Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
@@ -150,6 +151,7 @@ struct ReviewDesk: View {
             }
             .frame(width:300)
         }
+        .shortcuts("desk", refresh:[clip.id.uuidString, tracking ? "t" : ""]) { deskCommands }
         .onChange(of:clip.id, initial:true) { _,_ in
             if let seek = store.seek { time = seek; store.seek = nil }
             else { time = clip.status == .pending ? clip.keyTime : clip.start }
@@ -205,6 +207,21 @@ struct ReviewDesk: View {
             }
         }
     }
+    private var deskCommands: [DavidCommand: () -> Void] {
+        var map: [DavidCommand: () -> Void] = [
+            .isPlayer: { clip.status = .kept },
+            .unclear: { clip.status = .unclear },
+            .notPlayer: { clip.status = .excluded },
+            .pending: { clip.status = .pending },
+            .confirmNext: { clip.status = .kept; next() },
+            .nextPending: { next() },
+        ]
+        if !tracking {
+            map[.setStart] = { if time < clip.end - 0.2 { clip.start = time; clip.modified = true } }
+            map[.setEnd] = { if time > clip.start + 0.2 { clip.end = time; clip.modified = true } }
+        }
+        return map
+    }
     func next() {
         let pending = game.timeline.filter { $0.status == .pending && $0.id != clip.id }
         let after = game.timeline.drop(while: { $0.id != clip.id }).dropFirst().first(where: { $0.status == .pending })
@@ -221,7 +238,7 @@ struct ReviewDesk: View {
                 ForEach(ReviewStatus.allCases,id:\.self) { s in Text(s.rawValue).tag(s) }
             }.pickerStyle(.segmented).labelsHidden()
             Button { clip.status = .kept; next() } label: {
-                Text("是本人，下一段").frame(maxWidth:.infinity)
+                Text("是本人，下一段  ↩").frame(maxWidth:.infinity)
             }
             .buttonStyle(.borderedProminent).controlSize(.large)
             .disabled(!game.clips.contains { $0.id != clip.id && $0.status == .pending } && clip.status == .kept)

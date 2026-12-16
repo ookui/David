@@ -195,6 +195,7 @@ struct RinkView: View {
             }
         }
         .onChange(of:playAll) { _,all in if all { stopAt = nil } }
+        .shortcuts("rink", refresh:[coaching, report.stages.isEmpty, draft == nil, player.available]) { rinkCommands }
         .onChange(of:boxes) { _,_ in updateProjection() }
         .onChange(of:marker) { _,value in player.setMarker(value) }
         .onChange(of:registered?.id) { _,_ in refreshSingleFrame() }
@@ -262,7 +263,7 @@ struct RinkView: View {
                 Text("白板").tag(true)
             }.pickerStyle(.segmented).labelsHidden().frame(width:150).disabled(draft != nil)
             Button { showBoard = !boardShown } label: { Image(systemName:"arrow.left.arrow.right") }
-                .keyboardShortcut("b",modifiers:.command).help("切换录像 / 白板 ⌘B").disabled(draft != nil)
+                .help("切换录像 / 白板 ⌘B").disabled(draft != nil)
             if let stage {
                 let state = report.settings.effective()[stage.id] ?? .unknown
                 Text("第 \(stage.id) 段").fontWeight(.semibold)
@@ -707,16 +708,16 @@ struct RinkView: View {
             }
             HStack(spacing:10) {
                 if coaching && !report.stages.isEmpty {
-                    Button { stepStage(-1) } label: { Image(systemName:"backward.end.fill") }.help("上一段")
+                    Button { stepStage(-1) } label: { Image(systemName:"backward.end.fill") }.help("上一阶段  ⇧Tab")
                     Button {
                         if let stage { selectStage(stage,play:true) } else { stepStage(1) }
                     } label: {
                         Label(player.playing ? "暂停" : "播放本段",systemImage:player.playing ? "pause.fill" : "play.fill")
                     }
                     .buttonStyle(.borderedProminent).disabled(!player.available)
-                    .help("从本段起点播放，到段尾自动暂停")
-                    Button { stepStage(1) } label: { Image(systemName:"forward.end.fill") }.help("下一段")
-                    Toggle("连续播放",isOn:$playAll).toggleStyle(.checkbox).help("从头到尾连续播放，不在段尾暂停")
+                    .help("从本段起点播放，到段尾自动暂停  空格")
+                    Button { stepStage(1) } label: { Image(systemName:"forward.end.fill") }.help("下一阶段  Tab")
+                    Toggle("连续播放",isOn:$playAll).toggleStyle(.checkbox).help("从头到尾连续播放，不在段尾暂停  P")
                     Divider().frame(height:16)
                     Button { player.step(-1) } label: { Image(systemName:"backward.frame.fill") }.help("上一帧")
                     Button { player.step(1) } label: { Image(systemName:"forward.frame.fill") }.help("下一帧")
@@ -860,6 +861,31 @@ struct RinkView: View {
         } catch {
             if !Task.isCancelled && reviewCall == request { responseMessage = "AI 复盘未完成，保留原路线。"+error.localizedDescription }
         }
+    }
+
+    private var rinkCommands: [DavidCommand: () -> Void] {
+        guard draft == nil else { return [:] }
+        let speeds = [0.125, 0.25, 0.5, 1.0]
+        var map: [DavidCommand: () -> Void] = [
+            .toggleBoard: { showBoard = !boardShown },
+            .slower: { player.speed = speeds.last { $0 < player.speed - 0.001 } ?? speeds[0] },
+            .faster: { player.speed = speeds.first { $0 > player.speed + 0.001 } ?? speeds.last! },
+        ]
+        guard player.available else { return map }
+        map[.playPause] = {
+            if coaching && !report.stages.isEmpty && !player.playing, let stage { selectStage(stage, play: true) }
+            else { player.toggle() }
+        }
+        map[.frameBack] = { stopAt = nil; player.step(-1) }
+        map[.frameForward] = { stopAt = nil; player.step(1) }
+        map[.back5] = { stopAt = nil; player.seek(t - 5, resume: player.playing) }
+        map[.forward5] = { stopAt = nil; player.seek(t + 5, resume: player.playing) }
+        if coaching && !report.stages.isEmpty {
+            map[.nextStage] = { stepStage(1) }
+            map[.previousStage] = { stepStage(-1) }
+            map[.playThrough] = { playAll.toggle() }
+        }
+        return map
     }
 
     private func stepStage(_ offset: Int) {

@@ -41,28 +41,7 @@ struct GameLibrary: View {
                     }
                     LazyVGrid(columns:[GridItem(.adaptive(minimum:345,maximum:590),spacing:16)],spacing:16) {
                         ForEach(filtered) { g in
-                            HStack(spacing:14) {
-                                Button { store.open(g) } label: {
-                                    HStack(spacing:14) {
-                                        let posterClip = g.firstAvailable
-                                        if let source = posterClip.flatMap({ g.playbackSource($0) }) ?? g.movies.first {
-                                            Poster(url:source.url,seconds:posterClip?.keyTime ?? min(1,source.duration/2))
-                                                .frame(width:112,height:76).clipShape(RoundedRectangle(cornerRadius:9))
-                                        }
-                                        VStack(alignment:.leading,spacing:7) {
-                                            Text(g.name).font(.headline).lineLimit(1)
-                                            Text(g.identity).foregroundStyle(.secondary).lineLimit(1)
-                                            Text("\(g.kind.rawValue)  ·  \(shortDate(g.date))  ·  \(g.kept.count) 段本人 · \(g.moments.count) 个观察点").font(.caption).foregroundStyle(.secondary)
-                                        }
-                                        Spacer(minLength:1)
-                                    }.contentShape(Rectangle())
-                                }.buttonStyle(.plain)
-                                Menu {
-                                    Button("编辑信息与录像…") { store.choose(g); store.editor = MatchDraft(value:g,urls:[],editing:true) }
-                                    Button("从资料库移除…",role:.destructive) { remove = g }
-                                } label:{ Image(systemName:"ellipsis.circle") }
-                                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(store.busy != nil)
-                            }.padding(14).background(.background,in:RoundedRectangle(cornerRadius:15))
+                            MatchCard(game:g,remove:$remove)
                         }
                     }
                 }
@@ -89,6 +68,160 @@ struct GameLibrary: View {
             Text(title).font(.title3.bold())
             Text(text).lineSpacing(5).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+}
+
+/// One game or practice in the library. A game filmed in several files shows
+/// each recording in play order; drop more files on the card to add them.
+struct MatchCard: View {
+    @EnvironmentObject var store: LibraryStore
+    let game: Match
+    @Binding var remove: Match?
+    @UIState private var target = false
+    var body: some View {
+        let g = game
+        VStack(alignment:.leading,spacing:10) {
+            HStack(spacing:14) {
+                Button { store.open(g) } label: {
+                    HStack(spacing:14) {
+                        let posterClip = g.firstAvailable
+                        ZStack {
+                            if g.movies.count > 1 {
+                                RoundedRectangle(cornerRadius:9).fill(Color.inkBlue.opacity(0.35))
+                                    .frame(width:112,height:76).offset(x:5,y:-5)
+                            }
+                            if let source = posterClip.flatMap({ g.playbackSource($0) }) ?? g.movies.first {
+                                Poster(url:source.url,seconds:posterClip?.keyTime ?? min(1,source.duration/2))
+                                    .frame(width:112,height:76).clipShape(RoundedRectangle(cornerRadius:9))
+                            }
+                        }
+                        VStack(alignment:.leading,spacing:7) {
+                            Text(g.name).font(.headline).lineLimit(2).help(g.name)
+                            Text(g.identity).foregroundStyle(.secondary).lineLimit(1)
+                            Text("\(g.kind.rawValue)  ·  \(shortDate(g.date))\(g.movies.count > 1 ? "  ·  \(g.movies.count) 段录像" : "")  ·  \(g.kept.count) 段本人 · \(g.moments.count) 个观察点").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength:1)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                Menu {
+                    Button("编辑信息与录像…") { store.choose(g); store.editor = MatchDraft(value:g,urls:[],editing:true) }
+                    Button("添加录像到这一场…") {
+                        let files = store.pickMovies()
+                        if !files.isEmpty { store.attach(files, to:g) }
+                    }
+                    Button("与其他录像合并为一场…") { store.merging = g }
+                        .disabled(!store.archive.matches.contains { $0.id != g.id && $0.kind == g.kind && !$0.demo } || g.demo)
+                    if g.movies.count > 1 {
+                        Menu("拆出一段录像") {
+                            ForEach(g.movies) { m in Button("\(m.label) · \(clock(m.duration))") { store.split(g.id, movie:m.id) } }
+                        }
+                    }
+                    Divider()
+                    Button("从资料库移除…",role:.destructive) { remove = g }
+                } label:{ Image(systemName:"ellipsis.circle") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(store.busy != nil)
+            }
+            if g.movies.count > 1 {
+                // The recordings of this game in play order; click one to open it.
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack(spacing:6) {
+                        ForEach(g.movies) { m in
+                            let clips = g.clips.filter { $0.sourceID == m.id }
+                            Button {
+                                store.choose(g)
+                                store.movieID = m.id
+                                if let first = g.timeline.first(where: { $0.sourceID == m.id && $0.status != .excluded }) {
+                                    store.open(g, first)
+                                } else { store.section = .source }
+                            } label: {
+                                HStack(spacing:4) {
+                                    Text(m.label).fontWeight(.medium)
+                                    Text(clock(m.duration)).monospacedDigit().foregroundStyle(.secondary)
+                                    if !clips.isEmpty { Text("· \(clips.filter { $0.status == .kept }.count) 段").foregroundStyle(.secondary) }
+                                }
+                                .font(.caption).padding(.horizontal,8).padding(.vertical,4)
+                                .background(Color.secondary.opacity(0.1),in:Capsule())
+                            }.buttonStyle(.plain).help("打开\(m.label)：\(m.url.lastPathComponent)")
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14).background(.background,in:RoundedRectangle(cornerRadius:15))
+        .overlay { if target { RoundedRectangle(cornerRadius:15).strokeBorder(Color.rinkAccent,lineWidth:2.5) } }
+        .dropDestination(for:URL.self) { urls,_ in
+            guard !urls.isEmpty, urls.allSatisfy(\.isFileURL), store.busy == nil, !g.demo else { return false }
+            store.attach(urls, to:g); return true
+        } isTargeted: { target = $0 }
+        .help(g.demo ? "" : "把下一节的录像拖到这里，加入这一场")
+    }
+}
+
+/// Pick the other sessions that belong to the same game and give it a name.
+struct MergeDialog: View {
+    @EnvironmentObject var store: LibraryStore
+    @Environment(\.dismiss) var dismiss
+    let origin: Match
+    @UIState private var order: [UUID] = []
+    @UIState private var name = ""
+    private var candidates: [Match] {
+        store.archive.matches.filter { $0.kind == origin.kind && !$0.demo }
+            .sorted { abs($0.date.timeIntervalSince(origin.date)) < abs($1.date.timeIntervalSince(origin.date)) }
+    }
+    private var chosen: [Match] { order.compactMap { id in store.archive.matches.first { $0.id == id } } }
+    private var preview: [MovieSource] { LibraryStore.relabel(chosen.flatMap(\.movies), kind: origin.kind) }
+    var body: some View {
+        VStack(alignment:.leading,spacing:0) {
+            VStack(alignment:.leading,spacing:6) {
+                Text("合并为一场\(origin.kind.rawValue)").font(.title2.bold())
+                Text("同一场比赛分节录制或分多个文件时，合并后按下方顺序排列。各段的核验、观察点、战术和技术记录都保留。")
+                    .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }.padding(20)
+            Divider()
+            Form {
+                Section("名称") {
+                    TextField("名称",text:$name,prompt:Text("例如 2025-10-13 联赛 vs 羊城闪电"))
+                }
+                Section("选择属于这一场的录像") {
+                    ForEach(candidates) { m in
+                        Toggle(isOn:Binding(get:{ order.contains(m.id) },set:{ on in
+                            if on { if !order.contains(m.id) { order.append(m.id) } } else if m.id != origin.id { order.removeAll { $0 == m.id } }
+                        })) {
+                            HStack {
+                                Text(m.name).lineLimit(1)
+                                Spacer()
+                                Text("\(shortDate(m.date)) · \(m.movies.count) 段录像").foregroundStyle(.secondary).font(.caption)
+                            }
+                        }.disabled(m.id == origin.id)
+                    }
+                }
+                Section("合并后的顺序") {
+                    ForEach(Array(chosen.enumerated()),id:\.element.id) { i,m in
+                        HStack {
+                            let labels = preview.dropFirst(chosen.prefix(i).reduce(0) { $0 + $1.movies.count }).prefix(m.movies.count).map(\.label)
+                            Text(labels.joined(separator:" / ")).frame(width:120,alignment:.leading).fontWeight(.medium)
+                            Text(m.name).lineLimit(1).foregroundStyle(.secondary)
+                            Spacer()
+                            Button { order.swapAt(i-1,i) } label:{ Image(systemName:"arrow.up") }.disabled(i == 0).buttonStyle(.borderless)
+                            Button { order.swapAt(i,i+1) } label:{ Image(systemName:"arrow.down") }.disabled(i == chosen.count-1).buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }.formStyle(.grouped)
+            Divider()
+            HStack {
+                Text("合并后可在“…”菜单中再拆出某一段。").foregroundStyle(.secondary).font(.callout)
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("合并") { store.merge(order, name:name); dismiss() }
+                    .keyboardShortcut(.defaultAction).disabled(order.count < 2)
+            }.padding(18)
+        }
+        .frame(width:560,height:620)
+        .onAppear {
+            order = [origin.id]
+            name = origin.name
+        }
     }
 }
 
