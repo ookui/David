@@ -15,6 +15,8 @@ struct DavidApp: App {
         Window("David", id:"home") {
             Workspace()
                 .background(MainWindowReader())
+                .onChange(of: store.section) { _, _ in Shortcuts.shared.endEditingSoon() }
+                .onChange(of: store.clipID) { _, _ in Shortcuts.shared.endEditingSoon() }
                 .environmentObject(store).environmentObject(ai)
                 .frame(minWidth:1120,minHeight:725)
                 .onAppear {
@@ -79,6 +81,9 @@ struct DavidCommands: Commands {
 @MainActor
 final class MacDelegate: NSObject, NSApplicationDelegate {
     weak var store: LibraryStore?
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Shortcuts.shared.startMonitoring()
+    }
     func applicationWillTerminate(_ notification: Notification) { store?.save() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
 }

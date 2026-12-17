@@ -113,3 +113,27 @@ struct ShortcutTypingTests {
         #expect(fired == [.playPause, .askAI])
     }
 }
+
+@Suite("快捷键识别")
+@MainActor
+struct ShortcutMatchingTests {
+    private func key(_ c: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+                         context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: code)!
+    }
+    @Test func keysMapToTheirCommands() {
+        #expect(DavidCommand.matching(key(" ", 49)) == .playPause)
+        #expect(DavidCommand.matching(key("\t", 48)) == .nextStage)
+        #expect(DavidCommand.matching(key("\u{19}", 48, .shift)) == .previousStage)
+        #expect(DavidCommand.matching(key("\u{F702}", 123, [.numericPad, .function])) == .frameBack)
+        #expect(DavidCommand.matching(key("\u{F703}", 124, [.shift, .numericPad, .function])) == .forward5)
+        #expect(DavidCommand.matching(key("\r", 36)) == .confirmNext)
+        #expect(DavidCommand.matching(key("2", 19)) == .unclear)
+        #expect(DavidCommand.matching(key("P", 35, .shift)) == nil)
+        #expect(DavidCommand.matching(key("p", 35)) == .playThrough)
+        #expect(DavidCommand.matching(key("[", 33, .command)) == .previousClip)
+        #expect(DavidCommand.matching(key("b", 11, .command)) == .toggleBoard)
+        #expect(DavidCommand.matching(key("b", 11)) == nil)
+        #expect(DavidCommand.matching(key("x", 7)) == nil)
+    }
+}

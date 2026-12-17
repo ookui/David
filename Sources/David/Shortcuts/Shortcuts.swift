@@ -97,6 +97,25 @@ enum DavidCommand: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The command a key press stands for, if any.
+    static func matching(_ event: NSEvent) -> DavidCommand? {
+        let flags = event.modifierFlags.intersection([.shift, .command, .option, .control])
+        let key: KeyEquivalent?
+        switch event.keyCode {
+        case 49: key = .space
+        case 48: key = .tab
+        case 123: key = .leftArrow
+        case 124: key = .rightArrow
+        case 36, 76: key = .return
+        default:
+            key = (event.charactersIgnoringModifiers?.lowercased().first).map { KeyEquivalent($0) }
+        }
+        guard let key else { return nil }
+        return allCases.first { command in
+            command.key == key && EventModifiers(flags) == command.modifiers
+        }
+    }
+
     /// How the key is written in the overview, the way the menu shows it.
     var keyLabel: String {
         var text = ""
@@ -116,6 +135,17 @@ enum DavidCommand: String, CaseIterable, Identifiable {
     }
 }
 
+extension EventModifiers {
+    init(_ flags: NSEvent.ModifierFlags) {
+        var value: EventModifiers = []
+        if flags.contains(.shift) { value.insert(.shift) }
+        if flags.contains(.command) { value.insert(.command) }
+        if flags.contains(.option) { value.insert(.option) }
+        if flags.contains(.control) { value.insert(.control) }
+        self = value
+    }
+}
+
 /// Pages install the commands they can perform while they are on screen.
 /// The most recently installed page wins, so a page can override a player
 /// it contains. Menu items without a handler are disabled.
@@ -124,7 +154,84 @@ final class Shortcuts: ObservableObject {
     static let shared = Shortcuts()
     @Published private(set) var available: Set<DavidCommand> = []
     weak var mainWindow: NSWindow?
+
+    /// The David window (SwiftUI names it after the scene id "home"), as
+    /// opposed to Settings, the shortcut overview or a sheet.
+    func isMain(_ window: NSWindow) -> Bool {
+        if let mainWindow { return window === mainWindow }
+        if window.identifier?.rawValue.hasPrefix("home") == true { mainWindow = window; return true }
+        return false
+    }
     private var layers: [(owner: String, actions: [DavidCommand: () -> Void])] = []
+
+    private var monitors: [Any] = []
+
+    /// SwiftUI gives a text field the keyboard when a page opens and keeps it
+    /// there when the user clicks the video or a button. While a text field
+    /// holds the keyboard, keys belong to it, so the shortcuts look dead.
+    /// End editing on a click outside any text field, and on Esc.
+    func startMonitoring() {
+        guard monitors.isEmpty else { return }
+        if let down = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown, handler: { event in
+            Shortcuts.shared.endEditingIfOutside(event)
+            return event
+        }) { monitors.append(down) }
+        // Keys reach the focused control before the menu: Tab moves the focus
+        // ring and Space presses a button. Run our commands first, unless the
+        // user is typing or a dialog or another window has the keyboard.
+        if let keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { event in
+            Shortcuts.shared.handle(event) ? nil : event
+        }) { monitors.append(keys) }
+    }
+
+    /// True when the key press was a command and has been performed.
+    func handle(_ event: NSEvent) -> Bool {
+        if ProcessInfo.processInfo.environment["DAVID_KEYS"] != nil || UserDefaults.standard.bool(forKey: "David.debugKeys") {
+            NSLog("DAVIDKEY code=%d window=%@ main=%@ key=%d responder=%@ match=%@ available=%@",
+                  event.keyCode, String(describing: event.window), String(describing: mainWindow),
+                  event.window?.isKeyWindow == true ? 1 : 0, String(describing: event.window?.firstResponder),
+                  String(describing: DavidCommand.matching(event)), available.map(\.rawValue).sorted().joined(separator: ","))
+        }
+        guard let window = event.window, isMain(window), window.isKeyWindow,
+              window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
+        if window.firstResponder is NSText {
+            if event.keyCode == 53 { window.makeFirstResponder(nil); return true }   // Esc ends typing
+            return false
+        }
+        guard let command = DavidCommand.matching(event), available.contains(command) else { return false }
+        perform(command)
+        return true
+    }
+
+    private func perform(_ command: DavidCommand) {
+        for layer in layers.reversed() {
+            if let action = layer.actions[command] { action(); return }
+        }
+    }
+
+    private func endEditingIfOutside(_ event: NSEvent) {
+        guard let window = event.window, isMain(window), window.firstResponder is NSText,
+              let frame = window.contentView?.superview ?? window.contentView else { return }
+        var view = frame.hitTest(event.locationInWindow)
+        while let current = view {
+            if current is NSTextField || current is NSText { return }
+            view = current.superview
+        }
+        window.makeFirstResponder(nil)
+    }
+
+    /// After a page or clip opens, take the keyboard back from a text field
+    /// that SwiftUI focused on its own.
+    func endEditingSoon() {
+        for delay in [0.05, 0.3] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard let window = Shortcuts.shared.mainWindow ?? NSApp.windows.first(where: { Shortcuts.shared.isMain($0) }),
+                      window.attachedSheet == nil,
+                      window.firstResponder is NSText else { return }
+                window.makeFirstResponder(nil)
+            }
+        }
+    }
 
     func install(_ owner: String, _ actions: [DavidCommand: () -> Void]) {
         layers.removeAll { $0.owner == owner }
@@ -150,13 +257,11 @@ final class Shortcuts: ObservableObject {
         // A typed space, Tab or letter belongs to the text being edited, and
         // Return belongs to a dialog's default button. Hand those back.
         if let event, event.type == .keyDown, let window = keyWindow,
-           window.firstResponder is NSText || (mainWindow != nil && window !== mainWindow) || window.attachedSheet != nil {
+           window.firstResponder is NSText || !isMain(window) || window.attachedSheet != nil {
             if !window.performKeyEquivalent(with: event) { window.firstResponder?.keyDown(with: event) }
             return
         }
-        for layer in layers.reversed() {
-            if let action = layer.actions[command] { action(); return }
-        }
+        perform(command)
     }
 }
 
@@ -165,7 +270,7 @@ extension View {
     /// whenever `refresh` changes, so they always see the current values.
     func shortcuts<Key: Equatable>(_ owner: String, refresh: Key, _ actions: @escaping () -> [DavidCommand: () -> Void]) -> some View {
         self
-            .onAppear { Shortcuts.shared.install(owner, actions()) }
+            .onAppear { Shortcuts.shared.install(owner, actions()); Shortcuts.shared.endEditingSoon() }
             .onChange(of: refresh) { _, _ in Shortcuts.shared.install(owner, actions()) }
             .onDisappear { Shortcuts.shared.remove(owner) }
     }
@@ -174,14 +279,17 @@ extension View {
 /// Remembers the main window so commands know when another window, a sheet
 /// or the Settings window has the keyboard.
 struct MainWindowReader: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async { Shortcuts.shared.mainWindow = view.window }
-        return view
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            Shortcuts.shared.mainWindow = window
+            Shortcuts.shared.startMonitoring()
+            Shortcuts.shared.endEditingSoon()
+        }
     }
-    func updateNSView(_ view: NSView, context: Context) {
-        if Shortcuts.shared.mainWindow == nil { DispatchQueue.main.async { Shortcuts.shared.mainWindow = view.window } }
-    }
+    func makeNSView(context: Context) -> NSView { Probe() }
+    func updateNSView(_ view: NSView, context: Context) {}
 }
 
 /// The overview window: every command, grouped, with its key.
