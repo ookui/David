@@ -21,7 +21,7 @@ struct TechniqueView: View {
     @TechniqueState private var confirmAI = false
     @TechniqueState private var showPoints = false
     @TechniqueState private var joints = false
-    @TechniqueState private var trail = true
+    @TechniqueState private var detail = true
     @TechniqueState private var comparisonRevision = 0
 
     private var focus: TechniqueFocus { TechniqueFocus(rawValue: record.focus) ?? .posture }
@@ -81,8 +81,15 @@ struct TechniqueView: View {
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         }
-        .task(id: sourceKey) { await session.load(clip: clip, reference: comparison, record: record) }
-        .onDisappear { session.close() }
+        .task(id: sourceKey) {
+            assessment?.cancel()
+            aiError = ""
+            session.overlays(joints:joints,detail:detail)
+            await session.load(clip: clip, reference: comparison, record: record)
+        }
+        .onChange(of: joints) { _, _ in session.overlays(joints:joints,detail:detail) }
+        .onChange(of: detail) { _, _ in session.overlays(joints:joints,detail:detail) }
+        .onDisappear { assessment?.cancel(); session.close() }
     }
 
     private var tools: some View {
@@ -94,10 +101,10 @@ struct TechniqueView: View {
             }
                 .id(clip.id)
             Spacer(minLength: 4)
-            Toggle("骨架", isOn: $joints).toggleStyle(.button)
-                .help("叠加所选球员的身体线条，帮助看清动作。不显示角度。")
-            Toggle("轨迹", isOn: $trail).toggleStyle(.button)
-                .help("显示与片段复盘一致的最近两秒冰刀轨迹，包含镜头移动。")
+            Toggle("暂停特写", isOn: $detail).toggleStyle(.button)
+                .help("暂停时在录像一角放大本人、冰刀和球杆，原画已够大时不重复显示。")
+            Toggle("关节骨架", isOn: $joints).toggleStyle(.button)
+                .help("用线连接目标球员当前帧的肩、髋、膝和踝等关节。遮挡或无法辨认时自动隐藏。")
         }
     }
 
@@ -136,7 +143,7 @@ struct TechniqueView: View {
 
     private func pane(_ lane: TechniqueLane, right: Bool) -> some View {
         TechniquePane(lane: lane, right: right, elapsed: session.elapsed, playing: session.playing,
-                      joints: joints, trail: trail,
+                      joints: joints, detail: detail,
                       measurement: nil) { point in
             let value = point.map { TechniqueTarget(point: $0, seconds: lane.origin + session.elapsed) }
             if right { record.rightTarget = value } else { record.leftTarget = value }
@@ -195,13 +202,12 @@ struct TechniqueView: View {
 
     /// Current time in the source recording.
     private var now: Double { (session.primary?.origin ?? clip.start) + session.elapsed }
-    /// The moment being judged: the one selected elsewhere if it is not tactical,
-    /// otherwise the technique moment nearest to the playhead.
+    /// Seeking to an evidence frame keeps its card open. A new assessment
+    /// at another time must never overwrite that earlier movement.
     private var active: Int? {
-        if let id = momentID, let i = moments.firstIndex(where: { $0.id == id }), moments[i].topic.kind == .technique { return i }
-        let candidates = moments.indices.filter { moments[$0].topic.kind == .technique }
-        return candidates.min { abs(moments[$0].time - now) < abs(moments[$1].time - now) }
+        TechniqueObservation.active(in:moments, selected:momentID, at:now)
     }
+
     private var activeMoment: Moment? { active.map { moments[$0] } }
     private func newMoment() {
         session.pause()
@@ -213,32 +219,62 @@ struct TechniqueView: View {
     }
 
     private func evaluate() {
-        if active == nil { newMoment() }
-        guard let id = activeMoment?.id else { return }
+        let provider = ai.provider
+        let model = provider.rawValue + " · " + ai.modelName
+        let key = sourceKey
         aiError = ""
-        session.prepareFrames { lines, images, time, hasReference in
+        session.prepareFrames { frames, time in
+            guard sourceKey == key else { return }
+            let mine = frames.filter { !$0.reference }
+            let captions = frames.enumerated().map { $0.element.caption($0.offset + 1) }
+            let request = TechniqueCoach.prompt(frames:captions,reference:mine.count < frames.count)
+            let existing = TechniqueObservation.at(in:moments, selected:momentID, time:time).map { moments[$0].id }
             assessing = true
-            let provider = ai.provider
-            let model = provider.rawValue + " · " + ai.modelName
             assessment = Task {
                 defer { assessing = false }
                 do {
-                    let answer = try await ai.analyze(TechniqueCoach.prompt(frames: lines, reference: hasReference),
-                                                      images: images, using: provider)
+                    let answer = try await ai.analyze(request, images:frames.map(\.jpeg), using:provider)
                     try Task.checkCancellation()
-                    let result = try TechniqueCoach.parse(answer, model: model)
-                    guard let i = moments.firstIndex(where: { $0.id == id }) else { return }
-                    moments[i].assessment = result
-                    if moments[i].topic.kind != .tactic, let focus = (result.weakest ?? result.items.first)?.focus,
-                       let topic = Topic(rawValue: focus.rawValue) {
-                        moments[i].topic = topic
-                        record.focus = focus.rawValue
+                    guard sourceKey == key else { return }
+                    let result = try TechniqueCoach.parse(answer, model:model, targetTimes:mine.map(\.seconds))
+                    let preferred = (result.weakest ?? result.items.first { $0.rating != .unclear })?.focus
+                    var updated = moments
+                    let target: Int
+                    if let existing {
+                        guard let index = updated.firstIndex(where:{ $0.id == existing && $0.topic.kind == .technique }) else { return }
+                        target = index
+                    } else {
+                        updated.append(Moment(time:time,topic:.posture))
+                        target = updated.count - 1
                     }
-                    if moments[i].conclusion.isEmpty { moments[i].conclusion = result.priority }
-                    onRecord(AnalysisNote(time: time, module: "技术评判", model: model,
-                                          question: "连续画面 \(images.count) 张", reply: result.text, moment: id))
+                    let id = updated[target].id
+                    if let preferred, let topic = Topic(rawValue:preferred.rawValue) {
+                        updated[target].topic = topic
+                        record.focus = preferred.rawValue
+                    }
+                    if updated[target].conclusion.isEmpty || updated[target].conclusion == updated[target].assessment?.priority {
+                        updated[target].conclusion = result.priority
+                    }
+                    updated[target].assessment = result
+                    moments = updated.sorted { $0.time < $1.time }
+                    momentID = id
+                    onRecord(AnalysisNote(time:time,module:"技术评判",model:model,
+                                          question:"本人动作 \(mine.count) 帧 · 对照 \(frames.count-mine.count) 帧",
+                                          reply:result.text, moment:id))
                 } catch {
                     if !Task.isCancelled { aiError = error.localizedDescription }
+                }
+            }
+        }
+    }
+
+    private var guide: some View {
+        VStack(alignment:.leading,spacing:10) {
+            ForEach(TechniqueFocus.core, id: \.self) { item in
+                VStack(alignment:.leading,spacing:3) {
+                    Text(item.title).font(.callout.bold())
+                    Text(item.question).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal:false,vertical:true)
                 }
             }
         }
@@ -247,6 +283,8 @@ struct TechniqueView: View {
     private var checklistPanel: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                Text(clip.number.isEmpty ? "个人技术评判" : "个人技术评判 · \(clip.number) 号")
+                    .font(.headline)
                 HStack {
                     Menu {
                         ForEach(moments.filter { $0.topic.kind == .technique }) { m in
@@ -263,20 +301,22 @@ struct TechniqueView: View {
                     Spacer()
                 }
                 Button {
+                    session.pause()
                     confirmAI = true
                 } label: {
                     HStack {
                         if assessing || session.preparing { ProgressView().controlSize(.small) }
-                        Text(assessing ? "AI 正在看动作…" : (activeMoment?.assessment == nil ? "AI 评判这段动作" : "重新评判"))
+                        Text(assessing ? "AI 正在看动作…" : "AI 评判当前动作")
                     }.frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large)
                 .disabled(assessing || session.preparing || session.primary == nil)
-                Text("取当前时刻前后约 2.5 秒的连续画面，AI 判断画面里出现的技术项，给出总评、最需要改的动作和练习。")
+                Text("暂停在换脚或触球时刻，取前后各 1.2 秒内的本人画面。点击评语下的时间可回看动作。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if !aiError.isEmpty {
                     Text(aiError).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
+                if activeMoment?.assessment == nil { guide }
                 if let i = active {
                     if let result = moments[i].assessment { assessmentCard(result) }
                     if goal.topic.kind == .technique && goal.topic == moments[i].topic {
@@ -292,7 +332,7 @@ struct TechniqueView: View {
                     DisclosureGroup(isExpanded: $showPoints) {
                         checkpoints(i).padding(.top, 6)
                     } label: {
-                        Text("\(focus.rawValue)要点\(moments[i].checkSummary.map { " · " + $0 } ?? "")").font(.headline)
+                        Text(checklistTitle(moments[i])).font(.headline)
                     }
                 } else {
                     Text("点上面的按钮，会在当前时刻建立观察点并保存评判。")
@@ -317,7 +357,7 @@ struct TechniqueView: View {
             Button("取消", role: .cancel) {}
             Button("发送并评判", action: evaluate)
         } message: {
-            Text("将发送本人前后约 2.5 秒的 6 张裁切画面\(session.reference == nil ? "" : "和对照 3 张")。画面可能包含邻近的其他孩子，未经同意请勿发送。")
+            Text("将发送本人动作裁切画面最多 11 张\(session.reference == nil ? "" : "和对照最多 3 张")，范围包括身体、球杆和附近冰面。画面可能包含邻近的其他孩子，未经同意请勿发送。")
         }
     }
 
@@ -332,7 +372,7 @@ struct TechniqueView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
-                            Text(item.item).fontWeight(.medium)
+                            Text(item.focus?.title ?? item.item).fontWeight(.medium)
                             Spacer()
                             Text(item.rating.rawValue).font(.caption.bold()).foregroundStyle(.white)
                                 .padding(.horizontal, 6).padding(.vertical, 2)
@@ -344,16 +384,37 @@ struct TechniqueView: View {
                         }
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).help("查看这一项的逐条要点")
+                if let cue = item.cue, !cue.isEmpty {
+                    Text(cue).font(.callout).foregroundStyle(Color.rinkAccent)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
+                if let times = item.evidence, !times.isEmpty {
+                    evidenceButtons(times)
+                }
             }
             Divider()
-            labeled("最需要改", result.priority)
-            labeled("练习", result.drill)
-            labeled("下次复看", result.check)
+            if !result.priority.isEmpty { labeled("动作重点", result.priority) }
+            if !result.drill.isEmpty { labeled("练习", result.drill) }
+            if !result.check.isEmpty { labeled("下次复看", result.check) }
             Text("\(result.model) · \(shortDate(result.date))").font(.caption2).foregroundStyle(.secondary)
         }
         .padding(11)
         .background(Color.rinkAccent.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
         .textSelection(.enabled)
+    }
+
+    private func evidenceButtons(_ times: [Double]) -> some View {
+        LazyVGrid(columns:[GridItem(.adaptive(minimum:75),spacing:4)],alignment:.leading,spacing:4) {
+            ForEach(times, id: \.self) { seconds in
+                let elapsed = seconds - (session.primary?.origin ?? clip.start)
+                Button(TechniqueMath.clock(seconds)) {
+                    session.seek(elapsed)
+                }
+                .font(.caption.monospacedDigit()).controlSize(.small)
+                .disabled(elapsed < -0.001 || elapsed > session.span + 0.001)
+                .help("回看该帧。若超出对齐范围，请先还原录像起点。")
+            }
+        }
     }
 
     private func labeled(_ title: String, _ text: String) -> some View {
@@ -374,13 +435,19 @@ struct TechniqueView: View {
 
     /// Points of the selected item: the AI's judgement with its reason, which a
     /// person can correct.
+    private func checklistTitle(_ moment: Moment) -> String {
+        let judged = focus.checkpoints.compactMap { moment.result($0.id) }.filter { $0 != .unclear }
+        guard !judged.isEmpty else { return focus.title + "要点" }
+        return "\(focus.title)要点 · 对 \(judged.filter { $0 == .good }.count) / \(judged.count) 项"
+    }
+
     private func checkpoints(_ i: Int) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Picker("技术项", selection: Binding(get: { record.focus }, set: { value in
                 record.focus = value
                 if moments[i].topic.kind != .tactic, let topic = Topic(rawValue: value) { moments[i].topic = topic }
             })) {
-                ForEach(TechniqueFocus.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
+                ForEach(TechniqueFocus.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
             }.labelsHidden()
             ForEach(focus.checkpoints) { point in
                 let reason = moments[i].assessment?.items.lazy.compactMap { $0.reasons[point.id] }.first

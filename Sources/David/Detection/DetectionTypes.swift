@@ -49,6 +49,12 @@ struct PlayerBox: Codable, Sendable, Equatable {
     /// A failed search between two readings must stay empty during playback.
     var breakBefore: Bool? = nil
     var selected: Bool? = nil
+
+    /// Old versions stored the fixed-size click search area unchanged
+    /// when no human was found. It never was an upper-body observation.
+    var unresolvedClick: Bool {
+        selected == true && !numberSeen && upperBodyOnly == true && abs(rect.height - 0.19) < 0.000001
+    }
 }
 
 struct DetectedShift: Codable, Sendable, Equatable {

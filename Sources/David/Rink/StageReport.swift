@@ -6,15 +6,48 @@ struct ReviewSettings: Codable, Equatable {
     var possessions: [Int:RinkPossession] = [:]
     var boundaries: [Double] = []
     var response: StageResponse?
+    var film: TacticalFilm?
+    var tasks: [Int:AttackTask]?
+    var splits: [Double]?
+
+    /// The observed frame immediately before the playhead remains visible
+    /// when playback pauses. The new decision starts at that exact sample.
+    func marking(_ state: RinkPossession, at time: Double, in stage: ReviewStage) -> ReviewSettings? {
+        let i = (stage.id-1)*2
+        guard state == .gained || state == .lost, boundaries.indices.contains(i), boundaries[i] == stage.start,
+              let cut = stage.times.last(where:{ $0 <= time + 1e-6 }),
+              (!stage.isFilm || time-cut <= 0.145),
+              cut-stage.start >= StageReview.minimumStage, stage.end-cut >= StageReview.minimumStage else { return nil }
+        var next = self
+        next.response = nil
+        next.film = nil
+        next.splits = (splits ?? []) + [cut]
+        next.boundaries.insert(contentsOf:[cut,cut],at:i+1)
+        next.possessions = Dictionary(uniqueKeysWithValues:possessions.map { ($0.key > stage.id ? $0.key+1 : $0.key,$0.value) })
+        next.possessions[stage.id+1] = state
+        next.tasks = tasks.map { values in
+            Dictionary(uniqueKeysWithValues:values.map { ($0.key > stage.id ? $0.key+1 : $0.key,$0.value) })
+        }
+        return next
+    }
 
     /// States as they apply to each stage: an unmarked stage continues the
     /// previous one, and a transition becomes attack or defense afterwards.
-    func effective(count: Int = 32) -> [Int: RinkPossession] {
+    func effective(count: Int? = nil) -> [Int: RinkPossession] {
         var result: [Int: RinkPossession] = [:]
         var carry = RinkPossession.unknown
-        for id in 1...max(1, count) {
-            if let set = possessions[id] { carry = set }
-            else { carry = carry.after }
+        var lastMark: Double?
+        for id in 1...max(1, count ?? max(32, boundaries.count / 2)) {
+            let i = 2 * (id - 1)
+            if let set = possessions[id] {
+                carry = set
+                lastMark = boundaries.indices.contains(i) ? boundaries[i] : nil
+            } else if i >= 2, boundaries.indices.contains(i),
+                      abs(boundaries[i]-boundaries[i-1]) > 0.001 || boundaries[i] - (lastMark ?? -.infinity) > 6 {
+                // Never propagate a turnover across a tracking/camera gap or
+                // assume the same side controls the rest of a long shift.
+                carry = .unknown
+            } else { carry = carry.after }
             if carry != .unknown { result[id] = carry }
         }
         return result
@@ -27,6 +60,21 @@ struct ReviewSettings: Codable, Equatable {
         var next = self
         next.boundaries = times
         next.possessions = [:]
+        next.tasks = nil
+        // A trim or a new camera cut can change the index. Restore only marks
+        // whose decision frame is still the same, never by ordinal alone.
+        for stage in stages {
+            if let i = stride(from: 0, to: boundaries.count, by: 2).first(where: {
+                abs(boundaries[$0] - stage.start) < 0.001
+            }) {
+                let old = i / 2 + 1
+                next.possessions[stage.id] = possessions[old]
+                if let task = tasks?[old] {
+                    if next.tasks == nil { next.tasks = [:] }
+                    next.tasks?[stage.id] = task
+                }
+            }
+        }
         next.response = nil
         return next
     }
@@ -43,27 +91,38 @@ struct StageReport: Equatable {
     var settings = ReviewSettings()
     var prompt = ""
     var key = ""
+    var batches: [FilmBatch] = []
+    var isFilm: Bool { !batches.isEmpty }
+
+    func state(_ stage: ReviewStage) -> RinkPossession {
+        stage.phaseState ?? (isFilm ? settings.possessions[stage.id] : settings.effective()[stage.id]) ?? .unknown
+    }
 
     func current(at t: Double) -> ReviewStage? {
-        stages.last { $0.start <= t+0.00001 && $0.end+0.00001 >= t }
+        stages.last { $0.start <= t+0.00005 && $0.end+0.00005 >= t }
     }
 
     func decision(_ stage: ReviewStage) -> StageVerdict? {
-        settings.response?.decisions.first { $0.id == stage.id && stage.options.indices.contains($0.choice) }
+        settings.response?.decisions.first { $0.id == stage.id && stage.accepts($0.choice) }
     }
 
     static func prepare(play: RinkPlay, start: Double, end: Double, number: String, timeline: IceTimeline,
-                        settings saved: ReviewSettings?, demo: Bool) -> StageReport {
+                        settings saved: ReviewSettings?, demo: Bool, rawFocus: RinkToken? = nil) -> StageReport {
+        if !demo {
+            return filmReport(play:play,rawFocus:rawFocus,start:start,end:end,timeline:timeline,settings:saved ?? ReviewSettings())
+        }
         var prefs = saved ?? ReviewSettings()
         let bounds = demo ? IceZone.full.visibleIce : timeline.visible
         func analyze() -> [ReviewStage] {
             StageReview.analyze(play:play,start:start,end:end,direction:prefs.direction,
-                                visible:bounds,possessions:prefs.effective(),
+                                visible:bounds,possessions:prefs.effective(),tasks:prefs.tasks ?? [:],splits:prefs.splits ?? [],
+                                reliable:{ demo || timeline.hasReliableGeometry(at:$0) },
+                                videoPoint:{ timeline.map(at:$0,continuous:true).image($1) },
                                 canDisplay:{ time,point in demo || timeline.map(at:time,continuous:true).image(point) != nil })
         }
         var stages = analyze()
         let effective = prefs.resolved(for:stages)
-        if effective.possessions != prefs.possessions {
+        if effective.effective() != prefs.effective() || effective.tasks != prefs.tasks {
             prefs = effective
             stages = analyze()
         } else { prefs = effective }
@@ -71,7 +130,7 @@ struct StageReport: Equatable {
         let zones = stages.map { "第\($0.id)段 " + timeline.map(at:$0.start,continuous:true).title }
         let description = demo ? "这是虚构的演示回合。" : zones.joined(separator:"，") + "。估算投影受镜头平移和透视影响。"
         let prompt = StageCoach.prompt(stages:stages,play:play,number:number,possession:.unknown,
-                                       direction:prefs.direction,context:description,possessions:prefs.effective())
+                                       direction:prefs.direction,context:description,possessions:prefs.effective(),tasks:prefs.tasks ?? [:])
         // Never reapply answers to different tracks, changed roles or new geometry.
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys

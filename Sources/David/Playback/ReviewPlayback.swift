@@ -9,6 +9,16 @@ struct ReviewMedia: Equatable {
     func bounded(_ time: Double) -> Double {
         time.isFinite ? min(end, max(start, time)) : start
     }
+
+    /// A stage boundary only changes when to pause. Never seek over a gap in
+    /// tracking or normalize stages of different lengths to a common duration.
+    func playbackEnd(from time: Double, stageEnds: [Double]) -> Double {
+        // Adjacent stages can share a sample. Stay on the outgoing stage, and
+        // allow resuming through that same boundary after a rounded AV seek.
+        let threshold = bounded(time) + 0.002
+        guard let next = stageEnds.first(where: { $0 > threshold && $0 < end }) else { return end }
+        return next - 0.001
+    }
 }
 
 /// Keeps AVFoundation's observers and asynchronous seeks tied to one source.
@@ -27,6 +37,8 @@ final class ReviewPlayback: ObservableObject {
     }
 
     private var source: ReviewMedia?
+    private var stageEnds: [Double] = []
+    private var playbackEnd = 0.0
     private var periodic: Any?
     private var notifications: [NSObjectProtocol] = []
     private var observations: [NSKeyValueObservation] = []
@@ -39,6 +51,15 @@ final class ReviewPlayback: ObservableObject {
     private var format: PlaybackFormat?
     private var marker = PlayerMarker()
 
+    /// An empty list means continuous playback. Changing modes while playing
+    /// updates the native end time without touching the rate or playhead.
+    func setStageEnds(_ ends: [Double]) {
+        stageEnds = ends
+        guard let source, let item = player.currentItem, playing else { return }
+        refresh()
+        if playing { applyBounds(item, source) }
+    }
+
     func setMarker(_ value: PlayerMarker) {
         guard value != marker else { return }
         marker = value
@@ -48,9 +69,9 @@ final class ReviewPlayback: ObservableObject {
     }
 
     func open(_ media: ReviewMedia, at time: Double, marker: PlayerMarker = PlayerMarker()) {
-        if source?.url == media.url, let item = player.currentItem, available {
+        if source?.url == media.url, player.currentItem != nil, available {
+            if source != media { stageEnds = [] }
             source = media
-            applyBounds(item, media)
             setMarker(marker)
             seek(time)
             return
@@ -96,7 +117,7 @@ final class ReviewPlayback: ObservableObject {
                     case .readyToPlay:
                         if !self.available {
                             self.available = true
-                            self.seek(self.position)
+                            self.seek(self.position, resume: self.playing)
                         }
                     case .failed:
                         self.fail(item)
@@ -148,7 +169,9 @@ final class ReviewPlayback: ObservableObject {
     }
 
     private func applyBounds(_ item: AVPlayerItem, _ media: ReviewMedia) {
-        item.forwardPlaybackEndTime = CMTime(seconds: media.end, preferredTimescale: 60_000)
+        playbackEnd = media.playbackEnd(from: position, stageEnds: playing ? stageEnds : [])
+        let limit = CMTime(seconds: playbackEnd, preferredTimescale: 60_000)
+        if item.forwardPlaybackEndTime != limit { item.forwardPlaybackEndTime = limit }
         item.reversePlaybackEndTime = CMTime(seconds: media.start, preferredTimescale: 60_000)
     }
 
@@ -162,7 +185,7 @@ final class ReviewPlayback: ObservableObject {
         guard !seeking, available, let source else { return }
         let time = player.currentTime().seconds
         if time.isFinite {
-            if playing, time >= source.end - 0.0001 { reachedEnd(); return }
+            if playing, time >= playbackEnd - 0.0001 { reachedEnd(); return }
             let clamped = source.bounded(time)
             if position != clamped { position = clamped }
         }
@@ -170,11 +193,11 @@ final class ReviewPlayback: ObservableObject {
 
     private func reachedEnd() {
         guard let source, !seeking, playing else { return }
-        if repeats {
+        if repeats && playbackEnd == source.end {
             seek(source.start, resume: true)
         } else {
             pause()
-            position = source.end
+            position = playbackEnd
         }
     }
 
@@ -185,13 +208,16 @@ final class ReviewPlayback: ObservableObject {
     }
 
     func toggle() {
-        guard let source, available else { return }
+        guard let source, available, let item = player.currentItem else { return }
         if playing { pause(); return }
         if position >= source.end - 0.001 {
             seek(source.start, resume: true)
         } else {
             playing = true
-            if !seeking { player.playImmediately(atRate: Float(speed)) }
+            applyBounds(item, source)
+            // Use normal AVPlayer preroll for the compositor. An immediate
+            // start can advance the clock before the first frame is ready.
+            if !seeking { player.rate = Float(speed) }
         }
     }
 
@@ -200,18 +226,19 @@ final class ReviewPlayback: ObservableObject {
         playing = resume
         player.pause()
         position = source.bounded(time)
-        guard available else { return }
+        guard available, let item = player.currentItem else { return }
         revision &+= 1
         let expected = revision
         seeking = true
-        let destination = CMTime(seconds: position, preferredTimescale: 60_000)
+        applyBounds(item, source)
+        let destination = ShiftDetector.frameTime(position)
         player.seek(to: destination, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             DispatchQueue.main.async {
                 guard let self, expected == self.revision else { return }
                 self.seeking = false
                 self.refresh()
                 if finished && self.playing {
-                    self.player.playImmediately(atRate: Float(self.speed))
+                    self.player.rate = Float(self.speed)
                 } else if !finished {
                     self.playing = false
                 }
@@ -227,15 +254,18 @@ final class ReviewPlayback: ObservableObject {
         // Paused AVPlayerItem.step does not reliably publish time jumps.
         // Read the sample timestamps so both the overlay and video seek to
         // the actual next frame, including variable-frame-rate footage.
-        let current = CMTime(seconds: position, preferredTimescale: 60_000)
-        if let cursor = videoTrack?.makeSampleCursor(presentationTimeStamp: current),
-           cursor.stepInPresentationOrder(byCount: backwards ? -1 : 1) != 0 {
-            let target = cursor.presentationTimeStamp.seconds
-            // Rounding can put the cursor one sample ahead or behind on 24 fps video.
-            let moved = (target - position) * (backwards ? -1.0 : 1.0)
-            if target.isFinite, moved > 0.00001, moved < frameDuration * 1.8 {
-                seek(target)
-                return
+        let current = ShiftDetector.frameTime(position)
+        if let cursor = videoTrack?.makeSampleCursor(presentationTimeStamp: current) {
+            // AVPlayer and the track can round their times differently. Skip
+            // a repeated timestamp, but accept a long frame in a VFR movie.
+            for _ in 0..<3 {
+                guard cursor.stepInPresentationOrder(byCount: backwards ? -1 : 1) != 0 else { break }
+                let target = cursor.presentationTimeStamp.seconds
+                let moved = (target - position) * (backwards ? -1.0 : 1.0)
+                if target.isFinite, moved > 0.00005 {
+                    seek(target)
+                    return
+                }
             }
         }
         seek(position + (backwards ? -frameDuration : frameDuration))
@@ -247,6 +277,7 @@ final class ReviewPlayback: ObservableObject {
         available = false
         seeking = false
         source = nil
+        stageEnds = []
         readFrameRate?.cancel()
         frameDuration = 1 / 30
         videoTrack = nil

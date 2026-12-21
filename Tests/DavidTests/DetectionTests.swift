@@ -3,7 +3,8 @@ import Foundation
 import CoreGraphics
 @testable import David
 
-@Suite("上冰识别与定位")
+// Concurrent initialisation of multiple Vision OCR requests can stall on macOS.
+@Suite("上冰识别与定位", .serialized)
 struct DetectionTests {
     @Test func numberMustBeIsolated() {
         #expect(ShiftDetector.jerseyNumber("  #８８ ") == "88")
@@ -97,7 +98,7 @@ extension DetectionTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["DAVID_MEDIA_TESTS"] == "1"))
     func readSyntheticJersey() throws {
         let image = try syntheticPlayer(x: 120)
-        let box = CGRect(x: 120.0/640, y: 30.0/480, width: 160.0/640, height: 425.0/480)
+        let box = syntheticRect(x: 120)
         let hit = try ShiftDetector.recognizeJerseys(in: image, people: [box], at: 1,
                                                      number: "88", color: .red)
         #expect(hit?.numberSeen == true)
@@ -107,12 +108,27 @@ extension DetectionTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["DAVID_MEDIA_TESTS"] == "1"))
+    func weakNumberNeedsASeparateVisibleFrame() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await syntheticMovie(url, hidden: 12..<24)
+        let asset = try await AnalysisMedia.asset(url)
+        let visible = PlayerBox(time: 0.5, rect: syntheticRect(x: 144), confidence: 0.68, numberSeen: true)
+        let hidden = PlayerBox(time: 1.5, rect: syntheticRect(x: 192), confidence: 0.68, numberSeen: true)
+        let result = try await ShiftDetector.verified([visible, hidden], in: asset, range: 0...3,
+                                                       number: "88", color: .red)
+        #expect(result == [visible])
+        let isolated = try await ShiftDetector.verified([visible], in: asset, range: 0.5...0.55,
+                                                         number: "88", color: .red)
+        #expect(isolated.isEmpty)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DAVID_MEDIA_TESTS"] == "1"))
     func trackMovieInBothDirections() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
         defer { try? FileManager.default.removeItem(at: url) }
         try await syntheticMovie(url)
-        let box = CGRect(x: 192.0/640, y: 30.0/480, width: 160.0/640, height: 425.0/480)
-        let seed = PlayerBox(time: 1.5, rect: box)
+        let seed = PlayerBox(time: 1.5, rect: syntheticRect(x: 192))
         for end in [0.0, 3.0] {
             let frames = try await ShiftDetector.track(url: url, seed: seed, end: end)
             try #require(frames.count > 5)
@@ -121,12 +137,252 @@ extension DetectionTests {
             #expect(last.rect.midX > first.rect.midX)
             #expect(zip(frames, frames.dropFirst()).allSatisfy { $0.time < $1.time })
         }
+        // A comparison between two known positions must be made on the
+        // actual destination frame even when stepping backward.
+        let movie = try await AnalysisMedia.asset(url)
+        for (a,b) in [(0.5, 1.5), (1.5, 0.5)] {
+            var times = [Double]()
+            try await ShiftDetector.read(movie: movie, from: a, to: b, step: 1.0 / 12,
+                                         resolution: 1280, includeEnd: true, progress: { _ in }) { _, time in
+                times.append(time)
+                return true
+            }
+            #expect(times.first == a && times.last == b)
+            #expect(times.count == 13 && Set(times).count == 13)
+        }
         // The geometric test figure isn't a human. The verified anchor should
         // still supply a short track, even if full-frame detection gets no hits.
         let results = try await ShiftDetector.scan(url: url, number: "88", color: .red, seed: seed)
         let window = try #require(results.first)
         #expect(window.boxes.contains(seed))
         #expect(window.boxes.count > 5)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DAVID_MEDIA_TESTS"] == "1"))
+    func movingPlayerReappearsAfterTwelveHiddenFramesInBothDirections() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await syntheticMovie(url, hidden: 12..<24)
+        for frame in [3, 33] {
+            let seed = PlayerBox(time: Double(frame)/12, rect: syntheticRect(x: 120 + frame * 4), selected: true)
+            let boxes = try await ShiftDetector.track(url: url, seed: seed, end: frame == 3 ? 3 : 0, color: .red)
+            let track = ReviewTrack(boxes: boxes)
+            for time in [0.5, 2.5] {
+                let rect = try #require(track.rect(at: time))
+                #expect(abs(Double(rect.midX) * 640 - (200 + time * 48)) < 20)
+            }
+            #expect(!boxes.contains { (1.0..<2.0).contains($0.time) })
+            #expect(track.rect(at: 1.5) == nil)
+            #expect(track.trail(at: 1.5).isEmpty)
+            // A reverse pass must also place the break after the gap in playback order.
+            let resumed = try #require(boxes.first { $0.time >= 2 })
+            #expect(resumed.breakBefore == true)
+            #expect(track.trail(at: resumed.time).count == 1)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DAVID_MEDIA_TESTS"] == "1"))
+    func extendingBothEndsKeepsOriginalObservations() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await syntheticMovie(url)
+        let original = (12...24).map { frame in
+            PlayerBox(time: Double(frame)/12, rect: syntheticRect(x: 120 + frame * 4),
+                      confidence: 0.9, selected: frame == 18 ? true : nil)
+        }
+        var clip = Highlight(sourceID: UUID(), start: 1, end: 2, boxes: original, status: .kept, modified: true)
+        // Even without a readable number the edge observations carry an identity.
+        let longer = try await ShiftDetector.extend(url: url, clip: clip, to: 1...3, number: "", color: .red)
+        #expect(longer.filter { $0.time <= 2 } == original)
+        let last = try #require(longer.last)
+        #expect(last.time > 2.75 && last.rect.midX > syntheticRect(x: 216).midX)
+        clip.end = 3
+        clip.boxes = longer
+        let both = try await ShiftDetector.extend(url: url, clip: clip, to: 0...3, number: "", color: .red)
+        #expect(both.filter { $0.time >= 1 } == longer)
+        let first = try #require(both.first)
+        #expect(first.time < 0.25 && first.rect.midX < syntheticRect(x: 168).midX)
+        #expect(zip(both, both.dropFirst()).allSatisfy { $0.time < $1.time })
+        let track = ReviewTrack(boxes: both)
+        #expect(track.rect(at: 1 - 1.0/24) != nil)
+        #expect(track.rect(at: 2 + 1.0/24) != nil)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DAVID_MEDIA_TESTS"] == "1"))
+    func manualTrackingContinuesBeyondTwelveSeconds() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await syntheticMovie(url, frames: 162, pixelsPerFrame: 2)
+        let clip = Highlight(sourceID: UUID(), start: 0, end: 13.5)
+        let seed = PlayerBox(time: 0.25, rect: syntheticRect(x: 126), selected: true)
+        let boxes = try await ShiftDetector.retrack(url: url, seed: seed, clip: clip, color: .red, progress: { _ in })
+        #expect(boxes.contains(seed))
+        let last = try #require(boxes.last)
+        #expect(last.time > 13 && last.time <= clip.end)
+        let expectedX = 120 + 80 + last.time * 24
+        #expect(abs(Double(last.rect.midX) * 640 - expectedX) < 20)
+        #expect(ReviewTrack(boxes: boxes).rect(at: 12.5) != nil)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DAVID_MEDIA_TESTS"] == "1"))
+    @MainActor func firstFrameSelectionExpandsAcrossBothNeighboursAndCanUndo() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("shift.mov")
+        try await syntheticMovie(url)
+        let movie = MovieSource(url: url, duration: 3, label: "整场")
+        // The test figure is geometric. Supply exactly the body boxes the
+        // pointer detector would have returned so the real video tracker runs.
+        func hand(_ frame: Int) -> PlayerBox {
+            PlayerBox(time: Double(frame) / 12, rect: syntheticRect(x: 120 + frame * 4), selected: true)
+        }
+        let earlier = Highlight(sourceID: movie.id, start: 0.25, end: 0.75, boxes: [hand(6)],
+                                status: .kept, moments: [Moment(time: 0.5, conclusion: "接球")], modified: true)
+        let read = PlayerBox(time: 1.5, rect: syntheticRect(x: 192), numberSeen: true)
+        let owner = Highlight(sourceID: movie.id, start: 1.25, end: 1.75, boxes: [read], confidence: 0.8)
+        let later = Highlight(sourceID: movie.id, start: 2, end: 2.75, boxes: [hand(30)],
+                              notes: [AnalysisNote(time: 2.5, module: "滑行", model: "", question: "", reply: "转身")],
+                              modified: true)
+        var cut = Highlight(sourceID: movie.id, start: 1.33, end: 1.58, favorite: true, independentCut: true)
+        cut.technique.referenceID = later.id.uuidString
+        cut.technique.rightOffset = 0.25
+        let game = Match(number: "88", color: .red, movies: [movie], clips: [later, owner, cut, earlier])
+        let store = LibraryStore(fileURL: root.appendingPathComponent("matches.json"))
+        store.preferences.saveOnConfirm = false
+        store.preferences.autoExport = false
+        store.archive.matches = [game]
+        store.choose(game, clip: owner)
+        let seed = hand(15)
+        #expect(seed.time == owner.start)
+        store.track(game, movie: movie, clip: owner, seed: seed)
+        await store.job?.value
+        #expect(store.message == nil)
+        let joined = try #require(store.current)
+        try #require(joined.clips.count == 2)
+        let result = try #require(joined.clips.first { $0.id == owner.id })
+        #expect(store.clipID == owner.id)
+        #expect(result.start < earlier.start && result.end > later.end)
+        #expect(result.moments == earlier.moments && result.notes.first?.id == later.notes.first?.id)
+        #expect(result.boxes.filter { $0.selected == true }.map(\.time) == [0.5, 1.25, 2.5])
+        #expect(result.boxes.contains { $0.time == read.time && $0.numberSeen })
+        #expect(zip(result.boxes, result.boxes.dropFirst()).allSatisfy { $0.time < $1.time })
+        let track = ReviewTrack(boxes: result.boxes)
+        // Probe between decoded samples, including the former clip seams.
+        for frame in 4...31 {
+            let time = (Double(frame) + 0.5) / 12
+            let rect = try #require(track.rect(at: time))
+            #expect(abs(Double(rect.midX) * 640 - (200 + time * 48)) < 20)
+        }
+        let independent = try #require(joined.clips.first { $0.id == cut.id })
+        #expect(independent.start == cut.start && independent.end == cut.end && independent.favorite)
+        #expect(independent.technique.referenceID == owner.id.uuidString)
+        #expect(abs(result.start + independent.technique.rightOffset - 2.25) < 0.001)
+
+        store.undoTrack(gameID: game.id, clipID: owner.id)
+        let restored = try #require(store.current)
+        #expect(restored.timeline.map(\.id) == game.timeline.map(\.id))
+        for original in game.clips {
+            let clip = try #require(restored.clips.first { $0.id == original.id })
+            #expect(clip.start == original.start && clip.end == original.end && clip.status == original.status)
+            #expect(clip.boxes == original.boxes && clip.technique == original.technique)
+            #expect(clip.notes.map(\.id) == original.notes.map(\.id) && clip.moments == original.moments)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DAVID_MEDIA_TESTS"] == "1"))
+    func correctionsOnConsecutiveFramesAndTwoSplicesStayContinuous() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await syntheticMovie(url)
+        func hand(_ frame: Int) -> PlayerBox {
+            PlayerBox(time: Double(frame)/12, rect: syntheticRect(x: 120 + 4 * frame), selected: true)
+        }
+        let original = Highlight(sourceID: UUID(), start: 0.75, end: 1.75, boxes: [hand(15)])
+        let corrected = try await ShiftDetector.retrack(url: url, seed: hand(16), clip: original, color: .red,
+                                                         progress: { _ in })
+        #expect(corrected.filter { $0.selected == true }.map(\.time) == [hand(15).time, hand(16).time])
+        let samples = ShiftDetector.continuousRuns([hand(4), hand(12), hand(13), hand(14), hand(23)])
+        let fixed = try await ShiftDetector.repairJoins(url: url, positions: samples, seams: [0.7, 1.4],
+            color: .red, number: "", profile: SkaterKitProfile([]))
+        #expect(fixed.filter { $0.breakBefore == true }.isEmpty)
+        #expect(fixed.filter { $0.selected == true }.count == 5)
+        let track = ReviewTrack(boxes: fixed)
+        for frame in 4..<23 { #expect(track.rect(at: (Double(frame)+0.5)/12) != nil) }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DAVID_MEDIA_TESTS"] == "1"))
+    func resumedScanUsesOriginalClockAndSkipsReviewedFrames() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await syntheticMovie(url)
+        let start = 1.75
+        let old = PlayerBox(time: 1, rect: syntheticRect(x: 168), selected: true)
+        let fresh = PlayerBox(time: 2.25, rect: syntheticRect(x: 228), selected: true)
+        for seed in [old, fresh] {
+            var candidates = [[PlayerBox]]()
+            let results = try await ShiftDetector.scan(url: url, number: "88", color: .red,
+                padding: 2, from: start, seed: seed, candidatesFound: { candidates = $0 })
+            let boxes = results.flatMap(\.boxes)
+            #expect(boxes.allSatisfy { $0.time >= start })
+            #expect(candidates.joined().allSatisfy { $0.time >= start })
+            if seed == fresh {
+                // breakBefore is determined by the neighbouring frames.
+                #expect(boxes.contains { $0.time == fresh.time && $0.rect == fresh.rect && $0.selected == true })
+                #expect(boxes.contains { $0.time > 2.5 })
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DAVID_MEDIA_TESTS"] == "1"))
+    @MainActor func resumeFromConfirmedEdgeWithoutFreshNumber() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("game.mov")
+        try await syntheticMovie(url)
+        let movie = MovieSource(url: url, duration: 3, label: "整场")
+        let edge = PlayerBox(time: 17.0/12, rect: syntheticRect(x: 188), selected: true)
+        let old = Highlight(sourceID: movie.id, start: 0, end: 1.5, boxes: [edge], status: .kept, modified: true)
+        // The drawing says 88. Searching for 99 isolates the continuation path.
+        let game = Match(number: "99", color: .red, movies: [movie], clips: [old])
+        let file = root.appendingPathComponent("matches.json")
+        let store = LibraryStore(fileURL: file)
+        store.preferences.saveOnConfirm = false
+        store.archive.matches = [game]
+        store.choose(game)
+        store.scan(game, movies: [movie], interval: 0.5, pad: 5)
+        await store.job?.value
+        #expect(store.message == nil)
+        let restored = try #require(Archive.read(file).matches.first)
+        try #require(restored.clips.count == 1)
+        let clip = restored.clips[0]
+        #expect(clip.id == old.id && clip.status == .kept && clip.boxes.first == edge)
+        #expect(clip.end > 2.75 && clip.end <= 3)
+        #expect(clip.boxes.dropFirst().allSatisfy { $0.time >= old.end && !$0.numberSeen })
+        #expect(clip.boxes.count >= 14)
+        #expect(restored.scanStart(for: movie) == clip.end)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DAVID_MEDIA_TESTS"] == "1"))
+    func paddingAtResumeBoundaryDoesNotHideEarlierTrack() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await syntheticMovie(url, hidden: 14..<31)
+        let prior = PlayerBox(time: 5.0/12, rect: syntheticRect(x: 140), selected: true)
+        let later = PlayerBox(time: 33.0/12, rect: syntheticRect(x: 252), selected: true)
+        let results = try await ShiftDetector.scan(url: url, number: "99", color: .red, padding: 5,
+                                                  from: 0.5, seed: later, continuation: prior)
+        try #require(results.count == 1)
+        let window = results[0]
+        #expect(window.start == 0.5)
+        #expect(window.boxes.contains { $0.time >= 0.5 && $0.time < 1.0 })
+        #expect(window.boxes.contains { $0.time == later.time && $0.selected == true })
+        #expect(ReviewTrack(boxes: window.boxes).rect(at: 2) == nil)
+    }
+
+    private func syntheticRect(x: Int) -> CGRect {
+        CGRect(x: Double(x)/640, y: 30.0/480, width: 160.0/640, height: 425.0/480)
     }
 
     private func syntheticPlayer(x: Int) throws -> CGImage {
@@ -151,7 +407,8 @@ extension DetectionTests {
         return try #require(c.makeImage())
     }
 
-    private func syntheticMovie(_ url: URL) async throws {
+    private func syntheticMovie(_ url: URL, frames: Int = 36, pixelsPerFrame: Int = 4,
+                                hidden: Range<Int> = 0..<0) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 480
@@ -164,7 +421,7 @@ extension DetectionTests {
         guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
         writer.startSession(atSourceTime: .zero)
         let pool = try #require(adaptor.pixelBufferPool)
-        for i in 0..<36 {
+        for i in 0..<frames {
             let deadline = Date().addingTimeInterval(5)
             while !input.isReadyForMoreMediaData {
                 guard writer.status == .writing, Date() < deadline else {
@@ -180,7 +437,13 @@ extension DetectionTests {
                 height: 480, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
                 space: CGColorSpaceCreateDeviceRGB(),
                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
-            c.draw(try syntheticPlayer(x: 120 + i * 4), in: CGRect(x: 0, y: 0, width: 640, height: 480))
+            let bounds = CGRect(x: 0, y: 0, width: 640, height: 480)
+            if hidden.contains(i) {
+                c.setFillColor(gray: 0.92, alpha: 1)
+                c.fill(bounds)
+            } else {
+                c.draw(try syntheticPlayer(x: 120 + i * pixelsPerFrame), in: bounds)
+            }
             CVPixelBufferUnlockBaseAddress(buffer, [])
             guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 12))
             else { throw writer.error ?? CocoaError(.fileWriteUnknown) }

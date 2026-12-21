@@ -1,8 +1,6 @@
 import SwiftUI
 
-/// The stages of the staged review as a list in the inspector. The stage under
-/// the playhead is expanded with its explanation, so it can be read beside the
-/// video or board without covering either.
+/// Keep the current decision in a fixed spot, even on long shifts.
 struct StageList: View {
     let report: StageReport
     let time: Double
@@ -11,53 +9,65 @@ struct StageList: View {
     let message: String
     let onChange: (ReviewSettings) -> Void
     let onSelect: (ReviewStage) -> Void
+    let onAction: (TacticalAction) -> Void
     let onReview: () -> Void
     let onCancel: () -> Void
     @EnvironmentObject private var ai: AIService
     @RinkState private var confirm = false
 
     private var current: ReviewStage? { report.current(at:time) }
-    private var possible: Int { report.stages.filter { !$0.options.isEmpty }.count }
-    private var verdicts: Int { report.settings.response?.decisions.count ?? 0 }
-    private var states: [Int: RinkPossession] { report.settings.effective() }
+    private var possible: Int { report.isFilm ? report.batches.count : report.stages.filter(\.canReview).count }
+    private var analyzed: Bool { report.settings.film != nil || report.settings.response != nil }
+    private var images: Int { report.batches.reduce(0) { $0 + $1.times.count } }
+    private var generateLabel: String {
+        if report.isFilm { return analyzed ? "重新生成战术路线" : "AI 分析回合并生成路线" }
+        return analyzed ? "重新分析" : "AI 分析各段"
+    }
+
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
-            Text("分段").font(.headline)
+            Text(report.isFilm ? (analyzed ? "战术回合" : "待分析片段") : "分段").font(.headline)
+            if report.isFilm && !analyzed {
+                Text("AI 将根据比赛画面判断球权和分工，在同一回合内分别标出接应、接球、持球等动作。").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
             if report.stages.isEmpty {
-                Text(preparing ? "正在按滑行方向和轨迹中断划分阶段…" :
+                Text(preparing ? "正在核对球员和录像时刻…" :
                      (message.isEmpty ? "未找到连续滑行。请在“片段核验 · 修正轨迹”中框选球员并追踪。" : message))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
-            ForEach(report.stages) { stage in
-                let state = states[stage.id] ?? .unknown
-                let open = stage.id == current?.id
-                VStack(alignment:.leading,spacing:6) {
-                    Button { onSelect(stage) } label: {
-                        HStack(alignment:.firstTextBaseline,spacing:6) {
-                            Text("\(stage.id)").fontWeight(.bold).frame(width:16)
-                            Circle().fill(state.tint).frame(width:8,height:8)
-                            Text(report.decision(stage)?.cue ?? stage.title)
-                                .fontWeight(open ? .semibold : .regular)
-                                .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
-                            Spacer(minLength:0)
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain).help(String(format:"%.1f–%.1f 秒",stage.start,stage.end))
-                    if open { detail(stage,state:state) }
-                }
-                .padding(8)
-                .background(open ? Color.accentColor.opacity(0.10) : Color.clear,in:RoundedRectangle(cornerRadius:8))
-            }
             if !report.stages.isEmpty {
+                let active = current
+                Menu {
+                    ForEach(report.stages) { stage in
+                        let state = report.state(stage)
+                        Button("第 \(stage.id) 段 · \(clock(stage.start)) · \(stage.actions.isEmpty ? state.rawValue : stage.title)") { onSelect(stage) }
+                    }
+                } label: {
+                    Text(active.map { "第 \($0.id) 段 / \(report.stages.count) · \(clock($0.start))–\(clock($0.end))" }
+                         ?? "选择复盘阶段 · 共 \(report.stages.count) 段")
+                }
+                if let stage = active {
+                    detail(stage,state:report.state(stage))
+                } else {
+                    Text("此刻没有连续的冰刀轨迹，录像会按选定倍速播放。")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
                 if busy {
                     HStack { ProgressView().controlSize(.small); Text("正在分析…"); Spacer(); Button("取消",action:onCancel) }
                 } else {
                     Button { confirm = true } label: {
-                        Label(verdicts == 0 ? "AI 分析各段" : "重新分析",systemImage:"sparkles").frame(maxWidth:.infinity)
+                        Label(generateLabel,systemImage:"sparkles").frame(maxWidth:.infinity)
                     }
-                    .disabled(preparing || possible == 0 || report.settings.direction == .unknown)
-                    if report.settings.direction == .unknown {
+                    .buttonStyle(.borderedProminent)
+                    .disabled(preparing || possible == 0 || (!report.isFilm && report.settings.direction == .unknown))
+                    if !report.isFilm && report.settings.direction == .unknown {
                         Text("先确认我方进攻方向，再让 AI 分析。").font(.caption).foregroundStyle(.orange)
+                    } else if preparing {
+                        Text("正在更新球员和冰面定位…").font(.caption).foregroundStyle(.secondary)
+                    } else if possible == 0 {
+                        Text("确认场上状态后，AI 可复核站位和起步证据充足的阶段。")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                     }
                 }
                 if !message.isEmpty {
@@ -67,38 +77,108 @@ struct StageList: View {
             }
         }
         .font(.callout)
-        .alert("用 \(ai.provider.rawValue) 复盘 \(possible) 个阶段？",isPresented:$confirm) {
+        .alert("用 \(ai.provider.rawValue) 分析这段录像？",isPresented:$confirm) {
             Button("取消",role:.cancel) {}
-            Button("分析各段",action:onReview)
+            Button("开始分析",action:onReview)
         } message: {
-            Text("将发送匿名站位、路线、各段场上状态和进攻方向。录像、球员姓名和号码留在本机。")
+            if report.isFilm {
+                Text("将分 \(possible) 次发送共 \(images) 张比赛画面及站位、进攻方向和任务标注。画面可能包含其他球员的面部和背号。请确认有权分享。")
+            } else {
+                Text("将发送演示回合的匿名站位、动作和进攻方向。")
+            }
         }
     }
 
     @ViewBuilder private func detail(_ stage: ReviewStage, state: RinkPossession) -> some View {
         let verdict = report.decision(stage)
-        Picker("场上状态",selection:Binding(get:{ state },set:{ value in
-            var settings = report.settings
-            settings.possessions[stage.id] = value
-            settings.response = nil
-            onChange(settings)
-        })) {
-            ForEach(RinkPossession.allCases,id:\.self) { Text($0.detail).tag($0) }
-        }
-        Text((report.settings.inherited(stage.id) ? "沿用上一段。" : "") + state.priority)
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        Text(verdict == nil ? "本机推演" : "AI 建议 · " + (report.settings.response?.model ?? ""))
-            .font(.caption2).foregroundStyle(.secondary)
-        row("局面",stage.observation,StageDrawing.actualColor)
-        if let verdict {
-            row("为什么这样滑",verdict.reason,.secondary)
-            row("到目标点的好处",verdict.target ?? verdict.reason,Color(red:0.78,green:0.52,blue:0))
+        if stage.isFilm && !stage.actions.isEmpty {
+            filmDetail(stage)
         } else {
-            row("到目标点的好处",stage.reason,Color(red:0.78,green:0.52,blue:0))
+            Picker(stage.isFilm ? "起始球权（可选）" : "场上状态",selection:Binding(get:{ state },set:{ value in
+                var settings = report.settings
+                settings.possessions[stage.id] = value
+                if value.side != .home { settings.tasks?[stage.id] = nil }
+                settings.response = nil
+                onChange(settings)
+            })) {
+                ForEach(RinkPossession.allCases,id:\.self) { Text($0.detail).tag($0) }
+            }
         }
-        RouteContrast(text: stage.comparison, hasSuggestion: !stage.suggested.isEmpty)
-        if let verdict, !verdict.comparison.isEmpty {
-            row("AI 对两条路线的看法",verdict.comparison,.secondary)
+        if let gain = report.settings.marking(.gained,at:time,in:stage),
+           let loss = report.settings.marking(.lost,at:time,in:stage) {
+            Menu("从此刻开始新阶段") {
+                Button("守转攻") { onChange(gain) }
+                Button("攻转守") { onChange(loss) }
+            }.help("在球权转换时暂停，按实际起步时刻分段。前后各需至少 1 秒连续轨迹。")
+        }
+        if report.settings.splits?.contains(stage.start) == true {
+            Button("取消此处分段") {
+                var settings = report.settings
+                settings.splits?.removeAll { $0 == stage.start }
+                settings.response = nil
+                onChange(settings)
+            }.buttonStyle(.link)
+        }
+        if state.side == .home && stage.actions.isEmpty {
+            Picker("本段任务",selection:Binding(get:{ report.settings.tasks?[stage.id] ?? .unknown },set:{ value in
+                var settings = report.settings
+                if settings.tasks == nil { settings.tasks = [:] }
+                settings.tasks?[stage.id] = value
+                settings.response = nil
+                onChange(settings)
+            })) {
+                ForEach(AttackTask.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+            }
+        }
+        if !stage.isFilm && report.settings.inherited(stage.id) {
+            Text("沿用上一段的球权。若球权发生变化，请在这里改选。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }
+        if !stage.isFilm { row(stage.reliableIce ? "实际跑位" : "画面定位",stage.observation,StageDrawing.actualColor) }
+        if let assessment = stage.assessment, verdict == nil {
+            row(assessment.judgment.rawValue,assessment.basis,.primary)
+            row(assessment.judgment == .check ? "回看重点" : "下一步",assessment.cue,.secondary)
+        }
+        if !stage.suggested.isEmpty {
+            row("参考路线",stage.comparison + (verdict == nil ? stage.reason : ""),Color(red:0.78,green:0.52,blue:0))
+        } else if stage.assessment?.judgment == .adjust && verdict == nil {
+            Text("当前画面没有可核对的安全路线，仅提示调整方向。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }
+        if let verdict {
+            row("AI 复盘 · " + (report.settings.response?.model ?? ""),verdict.reason + " " + verdict.comparison,.secondary)
+            row("给球员的提示",verdict.cue,.primary)
+        }
+    }
+
+    @ViewBuilder private func filmDetail(_ stage:ReviewStage) -> some View {
+        Text(stage.title).font(.headline).fixedSize(horizontal:false,vertical:true)
+        Text(stage.observation).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+        ForEach(stage.actions) { action in
+            let current = stage.action(at:time)?.time == action.time
+            VStack(alignment:.leading,spacing:5) {
+                Button { onAction(action) } label: {
+                    HStack {
+                        Image(systemName:action.video.isEmpty ? "pause.circle" : "arrow.up.right.circle.fill")
+                        Text(action.label).bold().lineLimit(2)
+                        Spacer(minLength:2)
+                        Text(clock(action.time)).monospacedDigit()
+                    }
+                }
+                .buttonStyle(.link)
+                .help(action.video.isEmpty ? "定格查看这个动作" : "定格查看金色建议路线")
+                Text(action.reason).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                Text(action.cue).fontWeight(.medium).foregroundStyle(.teal).fixedSize(horizontal:false,vertical:true)
+                if action.video.isEmpty {
+                    Text("仅有文字建议，未取得可用的冰面路线。").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth:.infinity,alignment:.leading)
+            .padding(8)
+            .background(current ? Color.accentColor.opacity(0.09) : Color.secondary.opacity(0.05),in:RoundedRectangle(cornerRadius:8))
+        }
+        if let model = report.settings.film?.model {
+            Text("AI 复盘 · " + model).font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -120,67 +200,34 @@ struct StageStrip: View {
     var body: some View {
         GeometryReader { geo in
             let span = max(0.001, end - start)
-            let states = report.settings.effective()
             ZStack(alignment:.leading) {
                 Capsule().fill(Color.secondary.opacity(0.12))
+                let active = report.current(at:time)?.id
                 ForEach(report.stages) { stage in
                     let x = CGFloat((stage.start - start) / span) * geo.size.width
                     let w = max(4, CGFloat((stage.end - stage.start) / span) * geo.size.width)
-                    let on = report.current(at:time)?.id == stage.id
+                    let on = active == stage.id
                     RoundedRectangle(cornerRadius:3)
-                        .fill((states[stage.id] ?? .unknown).tint.opacity(on ? 0.95 : 0.55))
-                        .overlay(Text("\(stage.id)").font(.caption2.bold()).foregroundStyle(.white))
+                        .fill((report.state(stage)).tint.opacity(on ? 0.95 : 0.55))
+                        .overlay {
+                            if w >= (stage.id < 10 ? 10 : 17) {
+                                Text("\(stage.id)").font(.caption2.bold()).foregroundStyle(.white)
+                            }
+                        }
                         .frame(width:w,height:on ? 16 : 12)
+                        .overlay(alignment:.leading) {
+                            ForEach(stage.actions) { action in
+                                Circle().fill(action.video.isEmpty ? .white : StageDrawing.suggestedColor)
+                                    .frame(width:5,height:5)
+                                    .offset(x:max(0,min(w-5,CGFloat((action.time-stage.start)/span)*geo.size.width-2.5)),y:10)
+                            }
+                        }
                         .offset(x:x)
                         .onTapGesture { onSelect(stage) }
-                        .help("第 \(stage.id) 段 · " + (states[stage.id] ?? .unknown).rawValue)
+                        .help("第 \(stage.id) 段 · " + (report.state(stage)).rawValue)
                 }
             }
         }
         .frame(height:16)
-    }
-}
-
-/// Own route and suggested route side by side, keyed to the line styles on
-/// the video and the board: solid green is what he did, dashed gold the plan.
-struct RouteContrast: View {
-    let text: String
-    let hasSuggestion: Bool
-    var body: some View {
-        let lines = text.split(separator: "\n").map(String.init)
-        VStack(alignment:.leading,spacing:6) {
-            Text("自己的路线 vs 推荐路线").font(.caption.bold())
-            ForEach(Array(lines.enumerated()),id:\.offset) { _, line in
-                if line.hasPrefix("实际：") {
-                    item(String(line.dropFirst(3)), label:"自己", color:StageDrawing.actualColor, dashed:false)
-                } else if line.hasPrefix("建议：") {
-                    item(String(line.dropFirst(3)), label:"推荐", color:StageDrawing.suggestedColor, dashed:true)
-                } else if line.hasPrefix("差别：") {
-                    item(String(line.dropFirst(3)), label:"差别", color:.primary, dashed:nil)
-                } else {
-                    Text(line).fixedSize(horizontal:false,vertical:true)
-                }
-            }
-            if !hasSuggestion {
-                Text("这一段没有找到可行的推荐路线，只显示实际路线。").font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .padding(8)
-        .background(Color.secondary.opacity(0.08),in:RoundedRectangle(cornerRadius:7))
-    }
-
-    private func item(_ text: String, label: String, color: Color, dashed: Bool?) -> some View {
-        HStack(alignment:.firstTextBaseline,spacing:6) {
-            VStack(spacing:2) {
-                Text(label).font(.caption2.bold()).foregroundStyle(dashed == nil ? Color.secondary : color)
-                if let dashed {
-                    Path { p in p.move(to:CGPoint(x:0,y:2)); p.addLine(to:CGPoint(x:26,y:2)) }
-                        .stroke(color,style:StrokeStyle(lineWidth:3,lineCap:.round,dash:dashed ? [4,3] : []))
-                        .frame(width:26,height:4)
-                }
-            }
-            .frame(width:30)
-            Text(text).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-        }
     }
 }

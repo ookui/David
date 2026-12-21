@@ -10,4 +10,6 @@ swift -module-cache-path "$CLANG_MODULE_CACHE_PATH" scripts/icon.swift "$PWD/.bu
 plutil -lint "$bundle/Contents/Info.plist"
 codesign --force --sign - --timestamp=none "$bundle"
 codesign --verify --strict --deep "$bundle"
+# Finder displays the outer package date, which replacing nested files leaves unchanged.
+touch -m "$bundle" "$PWD/dist"
 echo "$bundle"

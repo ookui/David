@@ -19,6 +19,9 @@ struct IceZoneSample: Codable, Equatable, Sendable {
     var blue: IceBlueLine? = nil
     var confidence: Double = 1
     var boards: [Double]? = nil
+    /// Background displacement since the preceding decoded sample. A missing
+    /// shift means no reliable match, not a stationary camera.
+    var cameraShift: CGPoint? = nil
 }
 
 enum IceZoneDetector {
@@ -38,14 +41,23 @@ enum IceZoneDetector {
         var values: [IceZoneSample] = []
         var lastError: Error?
         var decoded = false
-        for t in stride(from: start, to: limit, by: 0.5) {
+        var previous: CameraBackground?
+        var requests = Array(stride(from: start, to: limit, by: 0.5))
+        // Include the last displayable frame for motion interpolation near the end.
+        let tail = limit - 0.04
+        if let last = requests.last, tail - last > 0.08 { requests.append(tail) }
+        for t in requests {
             try Task.checkCancellation()
             let request = CMTime(seconds: t, preferredTimescale: 60_000)
             do {
                 let frame = try await gen.image(at: request)
-                values.append(observation(frame.image, time:t))
+                let pts = frame.actualTime.seconds
+                let time = pts.isFinite && abs(pts-t) < 0.06 ? pts : t
+                if let last = values.last, time <= last.time { continue }
+                values.append(observation(frame.image, time:time, previous:&previous))
                 decoded = true
             } catch {
+                previous = nil
                 lastError = error
                 values.append(IceZoneSample(time:t,zone:.unknown,confidence:0))
             }
@@ -66,21 +78,25 @@ enum IceZoneDetector {
         let a = samples[max(0,lo-1)], b = samples[min(lo,samples.count-1)]
         let dt = b.time - a.time
         let nearest = time - a.time <= b.time - time ? a : b
-        guard dt > 0, dt <= 1.1, a.zone == b.zone, a.zone != .unknown else {
+        guard dt > 0, dt <= 1.1 else {
             return abs(nearest.time - time) <= 0.7 ? nearest : nil
         }
         let f = (time - a.time) / dt
         func mix(_ x: Double, _ y: Double) -> Double { x + (y-x)*f }
         var result = nearest
         result.time = time
+        // Area votes can be missing or disagree even while both images
+        // clearly show the same far edge. Do not drop the exclusion mask.
+        if let x = a.boards, let y = b.boards, x.count == y.count, !x.isEmpty,
+           abs(x[x.count/2]-y[y.count/2]) < 0.085 {
+            result.boards = zip(x,y).map(mix)
+        }
+        guard a.zone == b.zone, a.zone != .unknown else { return result }
         if let x = a.goal, let y = b.goal, hypot(x.x-y.x,x.y-y.y) < 0.18 {
             result.goal = CGPoint(x:mix(x.x,y.x), y:mix(x.y,y.y))
         }
         if let x = a.blue, let y = b.blue, abs(x.x(at:0.7)-y.x(at:0.7)) < 0.18 {
             result.blue = IceBlueLine(slope:mix(x.slope,y.slope),intercept:mix(x.intercept,y.intercept))
-        }
-        if let x = a.boards, let y = b.boards, x.count == y.count {
-            result.boards = zip(x,y).map(mix)
         }
         return result
     }
@@ -98,10 +114,12 @@ enum IceZoneDetector {
                 let votes = grouped.values.sorted { $0.count > $1.count }
                 if let winning = votes.first, winning.count >= 2, winning.count * 2 > neighbors.count {
                     if result.zone != winning[0].zone {
-                        result = IceZoneSample(time:value.time,zone:winning[0].zone,confidence:0.52)
+                        result = IceZoneSample(time:value.time,zone:winning[0].zone,confidence:0.52,
+                                               boards:value.boards,cameraShift:value.cameraShift)
                     }
                 } else if value.zone != .unknown && values.count > 1 {
-                    return IceZoneSample(time:value.time,zone:.unknown,confidence:0)
+                    return IceZoneSample(time:value.time,zone:.unknown,confidence:0,
+                                         boards:value.boards,cameraShift:value.cameraShift)
                 }
             }
             let same = neighbors.filter { $0.zone == result.zone }
@@ -120,9 +138,19 @@ enum IceZoneDetector {
     }
 
     static func observation(_ image: CGImage, time: Double) -> IceZoneSample {
-        let empty = IceZoneSample(time:time,zone:.unknown,confidence:0)
-        guard let frame = IceFrame(image) else { return empty }
+        var previous: CameraBackground?
+        return observation(image, time:time, previous:&previous)
+    }
+
+    static func observation(_ image: CGImage, time: Double, previous: inout CameraBackground?) -> IceZoneSample {
+        guard let frame = IceFrame(image) else {
+            previous = nil
+            return IceZoneSample(time:time,zone:.unknown,confidence:0)
+        }
+        let current = CameraBackground(width:frame.w, height:frame.h, rgba:frame.pixels)
         var value = landmarks(frame,time:time)
+        value.cameraShift = previous.flatMap { current.shift(from:$0) }
+        previous = current
         value.boards = frame.kickPlate()
         return value
     }

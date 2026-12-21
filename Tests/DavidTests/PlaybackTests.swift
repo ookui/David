@@ -50,8 +50,15 @@ struct PlaybackTests {
         let tap = ReviewGeometry.selection(from: .zero, to: .zero, in: landscape)
         #expect(ReviewGeometry.isTap(from: .zero, to: .zero, in: landscape))
         #expect(!ReviewGeometry.isTap(from: upper, to: lower, in: landscape))
-        #expect(tap.origin == .zero)
-        #expect(tap.width > 0 && tap.height > 0)
+        #expect(tap.midX == 0 && tap.midY == 0)
+        #expect(tap.width * landscape.width == 1 && tap.height * landscape.height == 1)
+        for size in [landscape, CGSize(width: 1132, height: 637), CGSize(width: 450, height: 790)] {
+            for focus in [CGPoint(x: 1, y: 1), CGPoint(x: 0.999, y: 0.001), lower] {
+                let rect = ReviewGeometry.selection(from: focus, to: focus, in: size)
+                #expect(abs(rect.midX - focus.x) < 1e-9 && abs(rect.midY - focus.y) < 1e-9)
+                #expect(rect.width * size.width <= 1.01 && rect.height * size.height <= 1.01)
+            }
+        }
         #expect(ReviewGeometry.unit(CGPoint(x: -10, y: 580), in: landscape) == CGPoint(x: 0, y: 1))
     }
 

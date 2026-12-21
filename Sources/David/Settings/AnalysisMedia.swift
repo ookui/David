@@ -61,9 +61,13 @@ struct AnalysisMedia: Codable, Equatable, Sendable {
     /// The archive is the identity of an existing excerpt. Never trust a
     /// filename alone or overwrite a previous export, even during a cloud race.
     static func ensure(game: Match, clip: Highlight, folder: URL, blurFaces: Bool,
+                       preservingSource: Bool = false,
                        progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> AnalysisMedia {
         try Task.checkCancellation()
-        guard eligible(game, clip), let item = SavedCut(game: game, clip: clip),
+        // A deliberate removal also preserves independent and unreviewed
+        // clips, even without a detected number. Normal exports stay selective.
+        let preserve = preservingSource && !game.demo && clip.status != .excluded
+        guard preserve || eligible(game, clip), let item = SavedCut(game: game, clip: clip),
               let source = game.source(clip.sourceID) else { throw LocalError("请先确认片段内的目标球员。") }
         let files = FileManager.default
         let prior = clip.analysis.flatMap { media -> AnalysisMedia? in
@@ -87,7 +91,7 @@ struct AnalysisMedia: Codable, Equatable, Sendable {
         if let prior {
             try files.copyItem(at: prior.url.resolvingSymlinksInPath(), to: staging)
         } else {
-            guard files.fileExists(atPath: item.cut.url.path) else {
+            guard source.removed != true, files.fileExists(atPath: item.cut.url.path) else {
                 throw LocalError("找不到「\(source.label)」。请先在原电脑保存分析片段，或重新关联原片。")
             }
             try await VideoExporter.export([item.cut], to: staging, marked: false,
@@ -106,13 +110,21 @@ struct AnalysisMedia: Codable, Equatable, Sendable {
 }
 
 extension Match {
+    /// A view may still hold the pre-removal copy of a clip. Its original
+    /// cache could have failed verification and been replaced in the archive.
+    func playbackMedia(_ clip: Highlight, movie: MovieSource) -> AnalysisMedia? {
+        let media = movie.removed == true ? clips.first(where: { $0.id == clip.id })?.analysis : clip.analysis
+        guard let media, media.covers(clip) else { return nil }
+        return media
+    }
+
     /// Never substitute excerpts in the source editor. Full-game scanning,
     /// extending beyond a saved interval and relinking require the original.
     func playbackSource(_ clip: Highlight) -> MovieSource? {
         guard var movie = source(clip.sourceID) else { return nil }
-        guard !FileManager.default.fileExists(atPath: movie.url.path),
-              let media = clip.analysis, media.covers(clip) else { return movie }
+        guard !movie.available, let media = playbackMedia(clip, movie: movie) else { return movie }
         movie.url = media.playbackURL
+        movie.removed = nil
         movie.label += " · 分析片段"
         movie.duration = media.end
         return movie
@@ -121,7 +133,7 @@ extension Match {
     var firstAvailable: Highlight? {
         timeline.first { clip in
             guard clip.status != .excluded, let movie = playbackSource(clip) else { return false }
-            return FileManager.default.fileExists(atPath: movie.url.path)
+            return movie.available
         }
     }
 }

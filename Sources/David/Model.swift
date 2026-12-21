@@ -66,6 +66,9 @@ struct MovieSource: Codable, Identifiable {
     var url: URL
     var duration: Double
     var label: String
+    // A new file at a retired source path is not a relink.
+    var removed: Bool? = nil
+    var available: Bool { removed != true && FileManager.default.fileExists(atPath: url.path) }
     var scanned = false
     var candidateFrames: [[PlayerBox]]? = nil
     var preferredInterval: Double { duration <= 60 ? 0.25 : 1.0 }
@@ -113,10 +116,10 @@ enum TopicKind: String, CaseIterable {
 enum Topic: String, Codable, CaseIterable {
     case none = "未分类"
     case support = "无球接应", again = "传球后再接应", recover = "丢球后回防", turn = "接球与转身"
-    case posture = "滑行姿态", stance = "基本站姿", stick = "持杆姿态", defense = "防守蹬冰"
+    case posture = "滑行姿态", coordination = "身体协调", stance = "基本站姿", stick = "持杆姿态", defense = "防守蹬冰"
     case edges = "转向技术", puck = "控球技术", shot = "传射技术"
     static let tactics: [Topic] = [.support, .again, .recover, .turn]
-    static let techniques: [Topic] = [.posture, .stance, .stick, .defense, .edges, .puck, .shot]
+    static let techniques: [Topic] = [.posture, .coordination, .stance, .stick, .defense, .edges, .puck, .shot]
     init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
         let legacy: [String: Topic] = ["滑行与变向": .edges, "控球与传射": .puck, "滑行速度": .posture, "发力协调": .posture]
@@ -139,6 +142,7 @@ enum Topic: String, Codable, CaseIterable {
         case .recover: return "对手刚拿到球，按教练的分工，你先回到哪里？"
         case .turn: return "第一次碰球前，你准备往哪一边转身？"
         case .posture: return "滑行时膝盖弯得够不够？每一步有没有把腿蹬直再收回来？"
+        case .coordination: return "换脚时髋部有没有移到支撑脚上方？肩膀和头部稳不稳？"
         case .stance: return "准备的时候，你能马上往任何方向出发吗？"
         case .stick: return "滑行时杆在哪里？球来了能马上接住吗？"
         case .defense: return "后退滑的时候，你坐得够低吗？杆有没有对着持球的人？"
@@ -233,7 +237,7 @@ struct Player: Codable, Identifiable, Equatable {
     var name: String
     var nextGoal: Goal? = nil
 }
-struct AnalysisNote: Codable, Identifiable {
+struct AnalysisNote: Codable, Identifiable, Equatable {
     var id = UUID()
     var date = Date()
     var time: Double
@@ -243,7 +247,7 @@ struct AnalysisNote: Codable, Identifiable {
     var reply: String
     var moment: UUID? = nil
 }
-struct Highlight: Codable, Identifiable {
+struct Highlight: Codable, Identifiable, Equatable {
     var id = UUID()
     var sourceID: UUID
     var start: Double
@@ -261,6 +265,12 @@ struct Highlight: Codable, Identifiable {
     var decision: Double?
     var modified = false
     var analysis: AnalysisMedia? = nil
+    /// Only set when the trailing part of a joined clip is still unreviewed.
+    var reviewedThrough: Double? = nil
+    /// The prefix before this source time was added to a reviewed shift.
+    var reviewedFrom: Double? = nil
+    /// The reviewer deliberately cut this excerpt. Preserve its boundaries.
+    var independentCut: Bool? = nil
     var length: Double { end - start }
     var range: String { "\(clock(start)) – \(clock(end))" }
     var keyTime: Double { min(end, max(start, decision ?? moments.first?.time ?? boxes.first(where: { $0.numberSeen })?.time ?? boxes.first?.time ?? (start+end)/2)) }
@@ -270,8 +280,17 @@ struct Highlight: Codable, Identifiable {
         return seen
     }
     var topicLabel: String { topics.isEmpty ? (moments.isEmpty ? "未标记" : Topic.none.rawValue) : topics.map(\.rawValue).joined(separator: "、") }
-    func moment(near time: Double, within limit: Double = 1.5) -> Moment? {
-        moments.filter { abs($0.time - time) <= limit }.min { abs($0.time - time) < abs($1.time - time) }
+    func moment(near time: Double, within limit: Double = 1.5, technique: Bool? = nil) -> Moment? {
+        moments.filter { moment in
+            abs(moment.time - time) <= limit &&
+                (technique == nil || (moment.topic.kind == .technique) == technique)
+        }.min { abs($0.time - time) < abs($1.time - time) }
+    }
+    var tacticalNotes: [AnalysisNote] {
+        let techniqueIDs = Set(moments.filter { $0.topic.kind == .technique }.map(\.id))
+        return notes.filter { note in
+            !note.module.contains("技术") && !(note.moment.map(techniqueIDs.contains) ?? false)
+        }
     }
     func target(at time: Double) -> CGPoint? {
         guard let rect = ReviewTrack(boxes: boxes).rect(at: time) else { return nil }
@@ -280,7 +299,7 @@ struct Highlight: Codable, Identifiable {
 }
 extension Highlight {
     private enum Key: String, CodingKey {
-        case id, sourceID, start, end, boxes, confidence, status, favorite, role, moments, ink, board, technique, notes, decision, modified, analysis
+        case id, sourceID, start, end, boxes, confidence, status, favorite, role, moments, ink, board, technique, notes, decision, modified, analysis, reviewedThrough, reviewedFrom, independentCut
         case topic, childChoice, coachQuestion, coachReply, opportunity, action, received
     }
     init(from decoder: Decoder) throws {
@@ -300,6 +319,9 @@ extension Highlight {
         decision = try c.decodeIfPresent(Double.self, forKey: .decision)
         modified = try c.decodeIfPresent(Bool.self, forKey: .modified) ?? false
         analysis = try c.decodeIfPresent(AnalysisMedia.self, forKey: .analysis)
+        independentCut = try c.decodeIfPresent(Bool.self, forKey: .independentCut)
+        reviewedFrom = try c.decodeIfPresent(Double.self, forKey: .reviewedFrom)
+        reviewedThrough = try c.decodeIfPresent(Double.self, forKey: .reviewedThrough)
         if let saved = try c.decodeIfPresent([Moment].self, forKey: .moments) {
             moments = saved
         } else {
@@ -342,6 +364,9 @@ extension Highlight {
         try c.encodeIfPresent(decision, forKey: .decision)
         try c.encode(modified, forKey: .modified)
         try c.encodeIfPresent(analysis, forKey: .analysis)
+        try c.encodeIfPresent(independentCut, forKey: .independentCut)
+        try c.encodeIfPresent(reviewedFrom, forKey: .reviewedFrom)
+        try c.encodeIfPresent(reviewedThrough, forKey: .reviewedThrough)
     }
 }
 struct GoalProgress: Equatable {
@@ -395,53 +420,21 @@ struct Match: Codable, Identifiable {
         if !player.isEmpty || !other.player.isEmpty { return player == other.player }
         return team == other.team && number == other.number
     }
-    // Preserve review decisions, notes, custom cuts and manual tracks on rescan.
-    mutating func applyDetections(_ results: [DetectedShift], for movie: UUID) -> (added: Int, refreshed: Int) {
-        var added = 0, refreshed = 0
-        let existing = clips.indices.filter { clips[$0].sourceID == movie && clips[$0].confidence != nil }
-        var updates: [Int: [PlayerBox]] = [:]
-        for result in results {
-            let overlaps = existing.filter { i in
-                let old = clips[i]
-                let duration = max(0, min(old.end,result.end) - max(old.start,result.start))
-                return duration >= 0.65 * min(old.length,result.end - result.start)
-            }
-            if overlaps.isEmpty {
-                clips.append(Highlight(sourceID: movie, start: result.start, end: result.end,
-                                       boxes: result.boxes, confidence: result.confidence))
-                added += 1
-                continue
-            }
-            for i in overlaps where !clips[i].modified && clips[i].status != .excluded {
-                let range = clips[i].start...clips[i].end
-                let points = result.boxes.filter { range.contains($0.time) }
-                if !points.isEmpty { updates[i, default: []] += points }
-            }
-        }
-        for (i, points) in updates {
-            let anchors = points.filter(\.numberSeen)
-            guard !anchors.isEmpty else { continue }
-            clips[i].boxes = ShiftDetector.continuousRuns(points)
-            clips[i].confidence = anchors.reduce(0) { $0 + $1.confidence } / Double(anchors.count)
-            refreshed += 1
-        }
-        return (added, refreshed)
-    }
-
     // Overlapping cuts belong once in a continuous reel, even when notes remain separate.
     func reel(_ selection: [Highlight]) -> [VideoCut] {
         var result: [VideoCut] = []
         for movie in movies {
             let selected = selection.filter { $0.sourceID == movie.id }.sorted { $0.start < $1.start }
-            if !FileManager.default.fileExists(atPath: movie.url.path),
-               selected.contains(where: { $0.analysis?.covers($0) == true }) {
+            if !movie.available, movie.removed == true || selected.contains(where: { $0.analysis?.covers($0) == true }) {
                 // The MP4 starts at zero. Keep source times in the archive and
                 // translate once at this file boundary, including the markers.
                 var through = -Double.infinity
                 for clip in selected {
                     let first = max(through, clip.start)
                     guard first < clip.end else { continue }
-                    guard let media = clip.analysis, media.covers(clip) else {
+                    guard let media = playbackMedia(clip, movie: movie) else {
+                        // Refuse to export a new file placed at a retired path.
+                        if movie.removed == true { return [] }
                         // Do not silently omit an unavailable interval from a reel.
                         result.append(VideoCut(url:movie.url,start:first,end:clip.end,boxes:[],number:number))
                         continue
@@ -487,7 +480,7 @@ struct Match: Codable, Identifiable {
     }
     func comparisonClips() -> [TechniqueClip] {
         kept.compactMap { c in
-            guard let m = playbackSource(c), FileManager.default.fileExists(atPath: m.url.path) else { return nil }
+            guard let m = playbackSource(c), m.available else { return nil }
             return TechniqueClip(id: c.id.uuidString, title: "\(shortDate(date))  \(name) · \(m.label) \(clock(c.start))  \(c.topicLabel)", url: m.url, start: c.start, end: c.end, boxes: c.boxes, number: number)
         }
     }

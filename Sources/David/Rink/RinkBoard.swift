@@ -95,9 +95,12 @@ struct RinkSample: Codable, Equatable {
     var knownNumber = false
     var detected: Bool? = nil
     var breakBefore: Bool? = nil
+    var bridgedUntil: Double? = nil
 
     func maxGap(for role: RinkRole) -> Double {
-        if detected == true && role != .focus { return 0.40 }
+        if detected == true && role != .focus {
+            return bridgedUntil.map { max(0.40, min(0.59, $0 - time) + 1e-6) } ?? 0.40
+        }
         return registration != nil || detected == true ? 0.145 : (role == .puck ? 0.65 : 2)
     }
     func hold(for role: RinkRole) -> Double {
@@ -124,10 +127,22 @@ struct RinkToken: Codable, Equatable, Identifiable {
         samples.insert(s, at: i)
     }
 
+    /// Samples are inserted and merged in presentation order. Playback and
+    /// the tactical engine share this lookup, including long multi-shift clips.
+    func lastSampleIndex(at time: Double) -> Int? {
+        guard time.isFinite else { return nil }
+        var lo = 0, hi = samples.count
+        while lo < hi {
+            let mid = lo + (hi-lo)/2
+            if samples[mid].time <= time + 1e-6 { lo = mid + 1 } else { hi = mid }
+        }
+        return lo == 0 ? nil : lo - 1
+    }
+
     /// In the recorded play, only bridge nearby observations from the same camera setup.
     /// For AI use causal=true so no later sample can affect the observed position.
     func position(at t: Double, proposed: Bool, causal: Bool = false) -> RinkSample? {
-        guard let i = samples.lastIndex(where: { $0.time <= t + 1e-6 }),
+        guard let i = lastSampleIndex(at:t),
               let p = samples[i].point else { return nil }
         let s = samples[i]
         if let until = s.through, t >= until { return nil }
@@ -154,7 +169,7 @@ struct RinkToken: Codable, Equatable, Identifiable {
     /// or trails. A manual hide, a camera cut or a long loss clears the hint.
     func lastKnownDuringGap(at time: Double) -> CGPoint? {
         guard role == .focus, position(at:time,proposed:false) == nil,
-              let i = samples.lastIndex(where: { $0.time <= time }), i+1 < samples.count else { return nil }
+              let i = lastSampleIndex(at:time), i+1 < samples.count else { return nil }
         let previous = samples[i], next = samples[i+1]
         guard previous.detected == true, next.detected == true, next.breakBefore == true,
               next.registration == previous.registration, time < (previous.through ?? .infinity),
@@ -167,9 +182,10 @@ struct RinkToken: Codable, Equatable, Identifiable {
         guard let current = position(at: t, proposed: proposed, causal: causal), let p = current.point else { return [] }
         var points = [p]
         var last = current.time
-        for s in samples.reversed() where s.time <= t {
+        guard let index = lastSampleIndex(at:t) else { return [] }
+        for s in samples[...index].reversed() {
             guard let q = s.point, t - s.time <= 4,
-                  proposed || (last - s.time <= s.maxGap(for: role) && s.registration == current.registration) else { break }
+                  proposed || (last - s.time <= s.maxGap(for: role) && s.registration == current.registration && s.detected == current.detected) else { break }
             if q != points.last { points.append(q) }
             last = s.time
             if s.breakBefore == true && !proposed { break }
@@ -294,9 +310,9 @@ enum RinkPossession: String, CaseIterable, Codable {
     var priority: String {
         switch self {
         case .unknown: return "先确认球在哪一方。"
-        case .home: return "拉开接应角度和宽度，给持球队友一条向前的传球线。"
+        case .home: return "先确认谁持球。持球时看逼抢和出球选择，无球时看接应角度。"
         case .away: return "站在对手和本方球门之间，封住中路和传球线。"
-        case .gained: return "立刻拉开到边路或中路给出口，抢在对手回位前向前。"
+        case .gained: return "持球时先看如何摆脱第一名对手，无球时与队友错开，给出接应角度。"
         case .lost: return "前几步先回到冰球与本方球门之间，不追身后的球。"
         case .loose: return "靠近但不扑球，准备接应第二点或马上回位。"
         }

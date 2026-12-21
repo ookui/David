@@ -198,7 +198,7 @@ struct ExportTests {
         return stride(from: 0, to: data.count, by: 4).map { (data[$0], data[$0 + 1], data[$0 + 2]) }
     }
 
-    func makeMovie(_ url: URL, portrait: Bool, sound: Bool = false) async throws {
+    func makeMovie(_ url: URL, portrait: Bool, sound: Bool = false, longFrame: Bool = false) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 180
@@ -257,7 +257,8 @@ struct ExportTests {
                 for x in 0..<320 { line[x] = x < 160 ? 0xffff0000 : 0xff0000ff }
             }
             CVPixelBufferUnlockBaseAddress(buffer, [])
-            guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 30))
+            let tick = longFrame && i >= 10 ? i + 5 : i
+            guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(tick), timescale: 30))
             else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
         }
         input.markAsFinished()

@@ -7,6 +7,7 @@ struct SourceView: View {
     @UIState var time = 0.0
     private var interval: Double? { store.preferences.scanInterval == 0 ? nil : store.preferences.scanInterval }
     private var pad: Int { store.preferences.padding }
+    private var resumeTime: Double { game.scanStart(for: movie) }
     @UIState var a:Double?
     @UIState var b:Double?
     @UIState private var trackedBoxes: [PlayerBox] = []
@@ -55,9 +56,9 @@ struct SourceView: View {
                     Spacer()
                     Button("剪下前后 5 秒") { store.capture(game,movie,at:time) }
                 }
-                Text("背号看不清时，暂停并框选球员，可向前后各追踪 12 秒。播放器中的“标记”会在覆盖此刻的片段里加一个观察点，没有片段时先剪下前后 5 秒。")
+                Text("背号看不清时，暂停并框选球员，自动向前后追踪。播放器中的“标记”会在覆盖此刻的片段里加一个观察点，没有片段时先剪下前后 5 秒。")
                     .foregroundStyle(.secondary).font(.callout).lineLimit(3)
-                    .help("背号看不清时，暂停并框选球员，可向前后各追踪 12 秒。")
+                    .help("背号看不清时，暂停并框选球员，自动向前后追踪。")
             }.padding(18).frame(maxWidth:.infinity,maxHeight:.infinity)
             .shortcuts("source", refresh:movie.id) { [.setStart: { a = time }, .setEnd: { b = time }] }
             Divider()
@@ -66,6 +67,7 @@ struct SourceView: View {
                     Text("查找球员").font(.title2.bold())
                     Text(game.identity).font(.headline)
                     Button("编辑信息与录像…") { store.editor = MatchDraft(value:game,urls:[],editing:true) }.disabled(store.busy != nil)
+                    RemoveSourceButton(game: game, movie: movie)
                     Divider()
                     Text("采样间隔 \((interval ?? movie.preferredInterval).formatted()) 秒 · 前后各留 \(pad) 秒")
                         .font(.callout).foregroundStyle(.secondary)
@@ -75,13 +77,30 @@ struct SourceView: View {
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                     }
                     VStack(spacing:10) {
-                        Button { store.scan(game,movies:[movie],interval:interval,pad:Double(pad)) } label:{
-                            Label(movie.scanned ? "重新识别本段" : "识别当前录像",systemImage:"viewfinder").frame(maxWidth:.infinity)
-                        }.controlSize(.large).buttonStyle(.borderedProminent)
+                        if resumeTime > 0 {
+                            Text(resumeTime >= movie.duration ? "已核验至片尾" : "从 \(clock(resumeTime)) 继续，保留此前的核验结果。")
+                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        }
+                        if resumeTime > 0 || !movie.scanned {
+                            Button { store.scan(game,movies:[movie],interval:interval,pad:Double(pad)) } label:{
+                                Label(resumeTime > 0 ? "继续识别本段" : "识别当前录像", systemImage:"viewfinder")
+                                    .frame(maxWidth:.infinity)
+                            }.controlSize(.large).buttonStyle(.borderedProminent).disabled(resumeTime >= movie.duration)
+                        }
+                        Button {
+                            store.scan(game, movies: [movie], interval: interval, pad: Double(pad), mode: .full)
+                        } label: {
+                            Label("重新识别本段", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+                        }
+                        .controlSize(.large)
+                        .help("从 00:00 扫描当前整段录像，更新自动候选。保留核验结果、手选位置和笔记。")
                         if game.movies.count > 1 {
-                            Button("识别全部 \(game.movies.count) 段录像") { store.scan(game,movies:game.movies,interval:interval,pad:Double(pad)) }
+                            Button("识别全部录像的剩余部分") { store.scan(game,movies:game.movies,interval:interval,pad:Double(pad)) }
+                                .disabled(game.movies.allSatisfy { game.scanStart(for: $0) >= $0.duration })
                         }
                     }.disabled(store.busy != nil || game.number.isEmpty)
+                    Text("重新识别会从头扫描这段录像，保留已核验和手工编辑的片段。")
+                        .foregroundStyle(.secondary).font(.caption).fixedSize(horizontal:false,vertical:true)
                     Text("先按队服主色筛选，再读取背号。没有识别到目标时，可从下方候选中选择。")
                         .foregroundStyle(.secondary).font(.callout).lineSpacing(3)
                     CandidateView(game:game,movie:movie,time:$time)
@@ -156,6 +175,7 @@ struct ReviewDesk: View {
             if let seek = store.seek { time = seek; store.seek = nil }
             else { time = clip.status == .pending ? clip.keyTime : clip.start }
         }
+        .task(id: clip.id) { await store.checkSavedTrack(game, movie: movie, clip: clip) }
         .confirmationDialog("删除这个片段及其记录？",isPresented:$delete) {
             Button("删除片段",role:.destructive) {
                 let id = clip.id
@@ -209,18 +229,23 @@ struct ReviewDesk: View {
     }
     private var deskCommands: [DavidCommand: () -> Void] {
         var map: [DavidCommand: () -> Void] = [
-            .isPlayer: { clip.status = .kept },
+            .isPlayer: { confirmPlayer() },
             .unclear: { clip.status = .unclear },
             .notPlayer: { clip.status = .excluded },
             .pending: { clip.status = .pending },
-            .confirmNext: { clip.status = .kept; next() },
+            .confirmNext: { confirmPlayer(); next() },
             .nextPending: { next() },
         ]
         if !tracking {
-            map[.setStart] = { if time < clip.end - 0.2 { clip.start = time; clip.modified = true } }
-            map[.setEnd] = { if time > clip.start + 0.2 { clip.end = time; clip.modified = true } }
+            map[.setStart] = { if time < clip.end - 0.2 { clip.start = time; clip.modified = true; clip.independentCut = true } }
+            map[.setEnd] = { if time > clip.start + 0.2 { clip.end = time; clip.modified = true; clip.independentCut = true } }
         }
         return map
+    }
+    private func confirmPlayer() {
+        clip.status = .kept
+        clip.reviewedFrom = nil
+        clip.reviewedThrough = nil
     }
     func next() {
         let pending = game.timeline.filter { $0.status == .pending && $0.id != clip.id }
@@ -237,11 +262,17 @@ struct ReviewDesk: View {
             Picker("核验",selection:$clip.status) {
                 ForEach(ReviewStatus.allCases,id:\.self) { s in Text(s.rawValue).tag(s) }
             }.pickerStyle(.segmented).labelsHidden()
-            Button { clip.status = .kept; next() } label: {
+            Button { confirmPlayer(); next() } label: {
                 Text("是本人，下一段  ↩").frame(maxWidth:.infinity)
             }
             .buttonStyle(.borderedProminent).controlSize(.large)
             .disabled(!game.clips.contains { $0.id != clip.id && $0.status == .pending } && clip.status == .kept)
+            if let boundary = clip.reviewedFrom, boundary > clip.start {
+                Button("确认 \(clock(boundary)) 之前也是本人") { clip.reviewedFrom = nil }
+            }
+            if let boundary = clip.reviewedThrough, boundary < clip.end {
+                Button("确认 \(clock(boundary)) 之后也是本人") { clip.reviewedThrough = nil }
+            }
             if clip.confidence != nil {
                 Text("读到背号 \(clip.boxes.filter(\.numberSeen).count) 处，可在播放器的“更多”菜单逐处核对。替补席、队友的画面选“非本人”。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -250,7 +281,12 @@ struct ReviewDesk: View {
         VStack(alignment:.leading,spacing:8) {
             Text("标记").font(.headline)
             Button { store.section = .track } label: { Label("修正轨迹",systemImage:"scribble.variable") }
-            Text("号码或脚下圆圈跟错人时，进入修正轨迹，框选球员重新追踪。").font(.caption).foregroundStyle(.secondary)
+            if let seed = clip.trackingAnchor(near: time) {
+                Button("用已有定位点重追本段") { store.track(game, movie:movie, clip:clip, seed:seed) }
+                    .disabled(store.busy != nil)
+                    .help("从手选或读号位置向两端追踪，自动延长并合并重叠片段。可在修正轨迹中撤销。")
+            }
+            Text("拖框或点选球衣可重新指定球员。看不清目标时暂停显示标记。").font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal:false,vertical:true)
             if let saved = clip.analysis, saved.covers(clip) {
                 Label("分析片段已保存", systemImage:"checkmark.circle").foregroundStyle(.secondary)
@@ -262,14 +298,14 @@ struct ReviewDesk: View {
         VStack(alignment:.leading,spacing:8) {
             Text("剪辑").font(.headline)
             HStack {
-                Button("设为起点") { clip.start = time; clip.modified = true }.disabled(time >= clip.end-0.2)
-                Button("设为终点") { clip.end = time; clip.modified = true }.disabled(time <= clip.start+0.2)
+                Button("设为起点") { clip.start = time; clip.modified = true; clip.independentCut = true }.disabled(time >= clip.end-0.2)
+                Button("设为终点") { clip.end = time; clip.modified = true; clip.independentCut = true }.disabled(time <= clip.start+0.2)
             }
             HStack {
                 let lower = game.source(movie.id)?.url == movie.url ? 0 : (clip.analysis?.start ?? clip.start)
-                Button("前加 5 秒") { clip.start = max(lower,clip.start-5); clip.modified = true }.disabled(clip.start <= lower)
-                Button("后加 5 秒") { clip.end = min(movie.duration,clip.end+5); clip.modified = true }.disabled(clip.end >= movie.duration)
-            }
+                Button("前加 5 秒") { store.extend(game, clip:clip, earlier:true) }.disabled(clip.start <= lower)
+                Button("后加 5 秒") { store.extend(game, clip:clip, earlier:false) }.disabled(clip.end >= movie.duration)
+            }.disabled(store.busy != nil).help("延长片段，并在新增画面中自动追踪球员")
             HStack {
                 Button("查看原片") { store.movieID = movie.id; store.seek = time; store.section = .source }
                 Button("删除片段…",role:.destructive) { delete = true }.disabled(store.busy != nil)
@@ -284,18 +320,13 @@ struct ReviewDesk: View {
         }
         Text("圆圈标出球员脚下位置。只看到上身时，仅显示头顶号码。轨迹显示最近 3 秒画面内的移动，包含镜头移动。").foregroundStyle(.secondary)
         Text("\(clip.boxes.count) 个定位点").font(.headline)
-        Text("标错或丢失时，暂停后在播放器中选择框选工具，拖框圈住球员全身，自动向前、向后追踪。").font(.callout)
-        let available = clip.boxes.filter { (clip.start...clip.end).contains($0.time) && $0.confidence >= 0.55 }
-        let anchors = available.filter { $0.numberSeen || $0.selected == true }
-        if let seed = (anchors.isEmpty ? available : anchors).min(by: { abs($0.time-time) < abs($1.time-time) }) {
+        Text("暂停后按 S，点击球衣或拖框圈住球员。程序会向前和向后追踪，自动延长片段并合并重叠部分。手动设置的起止点会保留。").font(.callout)
+        if let seed = clip.trackingAnchor(near: time) {
             Button("从定位点重新追踪") { store.track(game,movie:movie,clip:clip,seed:seed) }.disabled(store.busy != nil)
         }
-        if let previous = store.undoBoxes[clip.id] {
-            Button("撤销轨迹修正") {
-                clip.boxes = previous.boxes
-                clip.modified = previous.modified
-                clip.decision = previous.decision
-                store.undoBoxes[clip.id] = nil
+        if store.undoBoxes[clip.id] != nil {
+            Button("撤销追踪和片段调整") {
+                store.undoTrack(gameID: game.id, clipID: clip.id)
             }.disabled(store.busy != nil)
         }
     }

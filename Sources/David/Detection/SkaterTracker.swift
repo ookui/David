@@ -8,18 +8,77 @@ struct SkaterTracker {
     private let seed: PlayerBox
     private var last: PlayerBox
     private let color: JerseyColor
+    private var profile: SkaterKitProfile
+    private var anchorKit = SkaterKitProfile([])
+    private var helmetColour: Int?
+    var hasHelmet: Bool { helmetColour != nil }
     private var velocity = CGPoint.zero
     private var reference: [RGB] = []
     private var recent: [RGB] = []
+    // A temporary second angle, never a new number or a training sample.
+    private var turnView: [RGB]?
+    /// True only if there is no usable template, not just a missed frame.
     private(set) var lost = false
     /// Body size in the current frame; detections correct it over time.
     private var body: CGSize
 
-    init(seed: PlayerBox, color: JerseyColor = .any) {
+    init(seed: PlayerBox, color: JerseyColor = .any, profile: SkaterKitProfile = SkaterKitProfile([])) {
         self.seed = seed
         last = seed
         self.color = color
+        self.profile = profile
         body = seed.rect.size
+    }
+
+    /// Never learn from our own predictions. A new number or explicit
+    /// selection can establish a new look even when the previous one differs.
+    private mutating func rememberAnchor(_ image: CGImage) {
+        guard let kit = SkaterKit.sample(image, rect: seed.rect, upperBodyOnly: seed.upperBodyOnly == true)
+        else {
+            if seed.numberSeen || seed.selected == true { profile = SkaterKitProfile([]) }
+            return
+        }
+        let trusted = seed.numberSeen || seed.selected == true
+        if trusted {
+            if profile.contradicts(kit) || (profile.similarity(to: kit) ?? 1) < 0.58 {
+                profile = SkaterKitProfile([])
+            }
+            anchorKit = SkaterKitProfile([kit])
+        } else if profile.isEmpty {
+            anchorKit = SkaterKitProfile([kit])
+        } else if profile.contradicts(kit) {
+            lost = true
+        }
+        helmetColour = anchorKit.helmetColour ?? profile.helmetColour
+    }
+
+    /// The current anchor takes precedence. Other trusted observations can
+    /// support a change of angle, but cannot overrule a conflicting anchor.
+    func kitEvidence(_ image: CGImage, at rect: CGRect) -> (score: Double, distinctive: Bool, equipment: Bool)? {
+        guard !anchorKit.isEmpty || !profile.isEmpty,
+              let candidate = SkaterKit.sample(image, rect: rect, upperBodyOnly: seed.upperBodyOnly == true)
+        else { return nil }
+        if anchorKit.contradicts(candidate) || (anchorKit.helmetColour == nil && profile.contradicts(candidate)) {
+            return (0, false, false)
+        }
+        let equipment = anchorKit.confirmsEquipment(candidate) ||
+            (anchorKit.helmetColour == nil && profile.confirmsEquipment(candidate))
+        let prior = profile.similarity(to: candidate)
+        let measured = anchorKit.similarity(to: candidate)
+        if equipment { return (max(0.83, measured ?? prior ?? 0), true, true) }
+        guard let local = measured else {
+            return prior.map { ($0, profile.distinctiveMatch(to: candidate), false) }
+        }
+        if local < 0.50 && (seed.numberSeen || seed.selected == true) { return (local, false, false) }
+        let score = local + 0.4 * max(0, (prior ?? local) - local)
+        let distinctive = score >= 0.78 && local >= 0.60 &&
+            (anchorKit.distinctiveMatch(to: candidate) || profile.distinctiveMatch(to: candidate))
+        return (score, distinctive, false)
+    }
+
+    func canCorrect(to rect: CGRect, in image: CGImage) -> Bool {
+        guard JerseyRegion.isPlayer(image, rect: rect, upperBodyOnly: seed.upperBodyOnly == true) else { return false }
+        return (kitEvidence(image, at: rect)?.score ?? 1) >= 0.57
     }
 
     private struct RGB {
@@ -104,11 +163,21 @@ struct SkaterTracker {
         return Double(hits)/Double(count)
     }
 
+    /// Motion is measured in the direction of the current pass. Never project
+    /// an old velocity indefinitely while a skater is occluded.
+    func prediction(after gap: Double) -> CGRect {
+        let dt = min(gap, 1.25)
+        return last.rect.offsetBy(dx: max(-0.2, min(0.2, velocity.x * dt)),
+                                  dy: max(-0.12, min(0.12, velocity.y * dt)))
+    }
+
     mutating func process(_ image: CGImage, at time: Double) -> PlayerBox? {
         guard !lost else { return nil }
         let dt = abs(time - last.time)
         if reference.isEmpty {
             guard let frame = pixels(image, around: seed.rect) else { lost = true; return nil }
+            rememberAnchor(image)
+            if lost { return nil }
             reference = Self.scales[1].map { frame[48*72 + 36 + $0] }
             recent = reference
             // Blank ice, e.g. after a bad manual selection, has no trackable features.
@@ -116,36 +185,81 @@ struct SkaterTracker {
             if (light.max() ?? 0) - (light.min() ?? 0) < 14 { lost = true }
             return seed
         }
-        guard dt > 0.0001 else { return nil }
-        guard dt <= 0.86 else { lost = true; return nil }
-        let predicted = last.rect.offsetBy(dx: velocity.x * dt, dy: velocity.y * dt)
+        // Keep trying the original patch through a short obstruction even
+        // when the person detector misses a distant skater. After that only
+        // a fresh detection can restart this track.
+        guard dt > 0.0001, dt <= 1.25 else { return nil }
+        let predicted = prediction(after: dt)
         guard let frame = pixels(image, around: predicted) else { lost = true; return nil }
+        // Give the helmet a vote during the search, before choosing a
+        // teammate by shirt and checking the result too late. Summed areas
+        // keep this independent of the number of candidate translations.
+        var integral = [Int]()
+        if let hue = helmetColour {
+            integral = Array(repeating: 0, count: 73 * 97)
+            for row in 0..<96 {
+                var count = 0
+                for x in 0..<72 {
+                    let p = frame[row*72+x]
+                    if SkaterKit.accent(p.r,p.g,p.b) == hue { count += 1 }
+                    integral[(row+1)*73+x+1] = count + integral[row*73+x+1]
+                }
+            }
+        }
+        let margin = dt > 0.2 ? 5.0 : 2.0
         var best = Double.infinity, fit = 0.0, original = 0.0
         var coarse: [(Int, Int, Double)] = []
         var dx = 0, dy = 0, scale = 1
         let penalty = last.time == seed.time ? 0.25 : min(1, 0.09/dt)
-        func evaluate(_ x: Int, _ y: Int, _ s: Int) {
+        let totalWeight = Double(5 * Self.weights)
+        // A candidate outside this band cannot win or invalidate the winner
+        // as a near tie. Keep the full ambiguity margin even after a miss.
+        var ceiling = Double.infinity
+        func evaluate(_ x: Int, _ y: Int, _ s: Int, probe: Bool = false) {
+            let motion = penalty * (0.052 * Double(x*x) + 0.17 * Double(y*y))
+            var missingHelmet = 0.0
+            if !integral.isEmpty {
+                let top = (24 + y)*73 + 25 + x
+                let bottom = top + 11*73
+                let hits = integral[bottom+22] - integral[bottom] - integral[top+22] + integral[top]
+                missingHelmet = Double(max(0, 16 - hits)) * 0.55
+            }
+            let scalePenalty = s == 1 ? 0.0 : 0.42
+            guard motion + missingHelmet + scalePenalty < ceiling else { return }
             let offset = (48+y)*72 + 36+x
-            var fixed = 0, moving = 0
+            var fixed = 0, moving = 0, alternate = 0
             let mask = Self.scales[s]
+            func loss() -> (anchor: Int, appearance: Double) {
+                let anchor = turnView == nil ? fixed : min(fixed, (fixed + 3 * alternate) / 4)
+                let value = dt > 0.2 ? (3*anchor + 2*moving) : (2*anchor + 3*moving)
+                return (anchor, Double(value) / totalWeight)
+            }
             for i in mask.indices {
                 let value = frame[offset + mask[i]]
                 let w = Self.grid[i].weight
                 fixed += w * value.difference(reference[i])
                 moving += w * value.difference(recent[i])
+                if let turnView { alternate += w * value.difference(turnView[i]) }
+                // All differences are nonnegative. Even the minimum of
+                // the two anchor losses can only grow with more samples.
+                if i & 31 == 31, loss().appearance + motion + missingHelmet + scalePenalty >= ceiling {
+                    return
+                }
             }
-            // After a missed frame, give the original appearance greater weight.
-            let loss = dt > 0.2 ? (3*fixed + 2*moving) : (2*fixed + 3*moving)
-            let appearance = Double(loss) / Double(5*Self.weights)
-            let motion = penalty * (0.052 * Double(x*x) + 0.17 * Double(y*y))
-            let score = appearance + motion + (s == 1 ? 0 : 0.42)
+            let (anchor, appearance) = loss()
+            let score = appearance + motion + missingHelmet + scalePenalty
+            if probe { ceiling = min(ceiling, score + margin); return }
             if s == 1 { coarse.append((x, y, score)) }
             if score < best {
-                original = Double(fixed) / Double(Self.weights)
+                original = Double(anchor) / Double(Self.weights)
                 best = score; fit = appearance
+                ceiling = min(ceiling, score + margin)
                 dx = x; dy = y; scale = s
             }
         }
+        // The prediction is often close. Use it only to tighten the bound,
+        // leaving the original traversal order intact for equal scores.
+        evaluate(0, 0, 1, probe: true)
         // Coarse translation, followed by sub-step translation and scale.
         for y in stride(from: -12, through: 12, by: 2) {
             for x in stride(from: -20, through: 20, by: 2) { evaluate(x,y,1) }
@@ -165,17 +279,28 @@ struct SkaterTracker {
         // Reject competing matches a substantial distance apart. While
         // occluded, keep the last trusted template and predict for a short
         // time only. Guesses are never published as observations.
-        let contested = coarse.contains { (abs($0.0-dx) >= 12 || abs($0.1-dy) >= 10) && $0.2 < best + 2 }
+        let contested = coarse.contains { (abs($0.0-dx) >= 12 || abs($0.1-dy) >= 10) && $0.2 < best + margin }
         let center = (48 + dy)*72 + 36 + dx
         let patch = Self.scales[scale].map { frame[center + $0] }
-        guard !contested, best < 42, fit < 38, original < 54,
+        guard !contested, best < 54, fit < 50, original < 67,
               jerseyFraction(patch) >= min(0.075, jerseyFraction(reference)*0.45),
-              ShiftDetector.unit.contains(rect) else { return nil }
+              ShiftDetector.unit.contains(rect),
+              !RefereeUniform.matches(image, rect: rect, upperBodyOnly: seed.upperBodyOnly == true) else { return nil }
+        let kit = kitEvidence(image, at: rect)
+        if turnView != nil && kit?.distinctive != true { return nil }
+        let allowance = kit?.equipment == true ? 12.0 : (kit?.distinctive == true ? 4.0 : 0.0)
+        guard (kit?.score ?? 1) >= (dt > 0.2 ? 0.62 : 0.50), best < 42 + allowance, fit < 38 + allowance, original < 54 + allowance,
+              dt <= 0.86 || (best < 25 + allowance && original < 30 + allowance) else { return nil }
+        // A turn can change the patch while helmet and socks still match.
+        // Use that independent evidence in the score the player displays.
+        let appearance = 1 - fit / 100
+        let confidence = kit?.equipment == true ? 0.7 * appearance + 0.3 * (kit?.score ?? appearance) : appearance
+        guard confidence >= 0.55 else { return nil }
         let alpha = last.time == seed.time ? 1.0 : 0.58
         velocity.x += alpha * ((cx-last.rect.midX)/dt-velocity.x)
         velocity.y += alpha * ((cy-last.rect.midY)/dt-velocity.y)
         recent = patch
-        last = PlayerBox(time: time, rect: rect, confidence: 1-fit/100, upperBodyOnly: seed.upperBodyOnly)
+        last = PlayerBox(time: time, rect: rect, confidence: confidence, upperBodyOnly: seed.upperBodyOnly)
         var observation = last
         if seed.upperBodyOnly != true, rect.maxY < 0.999 {
             observation.rect.size.height = min(1 - rect.minY, h * (1 + skateOffset(frame, center: center)))
@@ -219,13 +344,20 @@ struct SkaterTracker {
 
     /// Continue after an occlusion from a re-identified box. The original
     /// template is kept so the identity cannot drift to whoever was nearby.
-    mutating func resume(at box: PlayerBox, in image: CGImage) {
+    mutating func resume(at box: PlayerBox, in image: CGImage, turning: Bool = false) {
+        let dt = abs(box.time - last.time)
+        if dt > 0.001 && dt <= 0.3 {
+            velocity.x = (velocity.x + (box.rect.midX - last.rect.midX) / dt) / 2
+            velocity.y = (velocity.y + (box.rect.midY - last.rect.midY) / dt) / 2
+        } else {
+            velocity = .zero
+        }
         last = box
-        velocity = .zero
         body = box.rect.size
         lost = false
         if let frame = pixels(image, around: box.rect) {
             recent = Self.scales[1].map { frame[48*72 + 36 + $0] }
+            turnView = turning ? recent : nil
         }
     }
 }

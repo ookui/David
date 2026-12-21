@@ -9,7 +9,45 @@ enum JerseyGlyphs {
         var points:[CGPoint]
         var frame:CGRect
         var aspect:Double { frame.width / frame.height }
+        // A border around a varsity digit creates two bright lines per
+        // stroke. Use the silhouette of each row before scoring segments.
+        private var outlineSymbol: Character? {
+            let height = Int(frame.height) + 1
+            var left = [Double](repeating: 1, count: height)
+            var right = [Double](repeating: 0, count: height)
+            for point in points {
+                let y = Int(point.y - frame.minY)
+                let x = (point.x - frame.minX) / frame.width
+                left[y] = min(left[y], x)
+                right[y] = max(right[y], x)
+            }
+            func rows(_ a: Double, _ b: Double, _ test: (Double, Double) -> Bool) -> Int {
+                let start = Int(a * Double(height)), stop = Int(b * Double(height))
+                return (start..<stop).filter { test(left[$0], right[$0]) }.count
+            }
+            // A serif and a wide base can make a 1 almost half as wide
+            // as it is high. Its stem remains narrow and uninterrupted.
+            if (0.16...0.54).contains(aspect),
+               rows(0.32,0.73,{ $1-$0 <= 0.72 && $0 <= 0.58 && $1 >= 0.43 }) >= Int(Double(height)*0.32),
+               rows(0.02,0.29,{ $0 < 0.18 && $1 > 0.5 }) >= 2,
+               rows(0.74,1,{ $1 > 0.83 }) >= 2 {
+                return "1"
+            }
+            guard (0.46...0.91).contains(aspect) else { return nil }
+            let wide: (Double,Double) -> Bool = { $1-$0 > 0.61 }
+            guard rows(0,0.22,wide) >= 2, rows(0.40,0.61,wide) >= 2,
+                  rows(0.78,1,wide) >= 2 else { return nil }
+            // The two openings of 2 and 5 face opposite directions.
+            let openLeft: (Double,Double) -> Bool = { $0 > 0.37 && $1 > 0.73 }
+            let openRight: (Double,Double) -> Bool = { $1 < 0.63 && $0 < 0.27 }
+            let n = max(2, height / 19)
+            if rows(0.21,0.41,openLeft) >= n && rows(0.57,0.80,openRight) >= n { return "2" }
+            if rows(0.21,0.41,openRight) >= n && rows(0.57,0.80,openLeft) >= n { return "5" }
+            return nil
+        }
+
         var symbol:Character? {
+            if let outlineSymbol { return outlineSymbol }
             // Estimate the slant from top and bottom quarters, then measure
             // the three horizontal and four vertical strokes of a varsity digit.
             let cx = frame.midX, cy = frame.midY, h = frame.height
@@ -95,7 +133,10 @@ enum JerseyGlyphs {
             let a = g.frame
             guard (0.72...1.35).contains(a.height/first.frame.height),
                   abs(a.midY-first.frame.midY)<first.frame.height*0.35 else { return nil }
-            if i>0, a.minX-glyphs[i-1].frame.maxX > first.frame.height*0.42 { return nil }
+            if i>0 {
+                let gap = (a.minX-glyphs[i-1].frame.maxX) / first.frame.height
+                guard (-0.14...0.42).contains(gap) else { return nil }
+            }
             guard let digit = g.symbol else { return nil }
             answer.append(digit)
         }

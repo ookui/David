@@ -47,12 +47,10 @@ enum ReviewGeometry {
         let w = abs(end.x - start.x)
         let h = abs(end.y - start.y)
         if isTap(from: start, to: end, in: size) {
-            // A click identifies a torso. Use the same pixel aspect on all movies.
-            let height: CGFloat = 0.19
-            let width = min(0.28, height * 0.5 * size.height / max(1, size.width))
-            return CGRect(x: max(0, min(1 - width, end.x - width / 2)),
-                          y: max(0, min(1 - height, end.y - height / 2)),
-                          width: width, height: height)
+            // Keep the exact mouse position, including at the edge. This
+            // one-point marker carries no estimate of the player's size.
+            let width = 1 / max(1, size.width), height = 1 / max(1, size.height)
+            return CGRect(x: end.x - width / 2, y: end.y - height / 2, width: width, height: height)
         }
         return CGRect(x: min(start.x, end.x), y: min(start.y, end.y), width: w, height: h)
     }
@@ -80,10 +78,15 @@ struct ReviewOverlay: View {
             }
             if let selection {
                 let frame = selection.applying(scale)
-                let border = Path(roundedRect: frame, cornerRadius: 4)
-                context.fill(border, with: .color(.reviewCyan.opacity(0.15)))
-                context.stroke(border, with: .color(.reviewNavy.opacity(0.65)), lineWidth: 4)
-                context.stroke(border, with: .color(.reviewCyan), lineWidth: 2)
+                if frame.width < 2 && frame.height < 2 {
+                    let ring = CGRect(x: frame.midX - 5, y: frame.midY - 5, width: 10, height: 10)
+                    outlined(Path(ellipseIn: ring), in: &context, color: .reviewCyan, width: 1.5)
+                } else {
+                    let border = Path(roundedRect: frame, cornerRadius: 4)
+                    context.fill(border, with: .color(.reviewCyan.opacity(0.15)))
+                    context.stroke(border, with: .color(.reviewNavy.opacity(0.65)), lineWidth: 4)
+                    context.stroke(border, with: .color(.reviewCyan), lineWidth: 2)
+                }
             }
         }
         .allowsHitTesting(false)

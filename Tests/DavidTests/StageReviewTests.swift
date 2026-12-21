@@ -17,9 +17,11 @@ struct StageReviewTests {
     @Test func leftZoneAlternativesPreserveTimingIdentityAndVisibility() throws {
         let hero = skater(.focus, ticks: 160) { CGPoint(x: 0.14 + Double($0) / 1000, y: 0.64) }
         let other = skater(.unknown, ticks: 160) { _ in CGPoint(x: 0.18, y: 0.53) }
-        let play = RinkPlay(tokens: [other, hero])
+        let mate = skater(.teammate, ticks:160) { CGPoint(x:0.10 + Double($0)/1000, y:0.64) }
+        let play = RinkPlay(tokens: [other, hero, mate])
         let crop = CGRect(x: 0.03, y: 0.10, width: 0.29, height: 0.80)
-        let stages = StageReview.analyze(play: play, start: 0, end: 16, visible: crop)
+        let stages = StageReview.analyze(play: play, start: 0, end: 16, possession:.gained, direction:.right, visible: crop,
+                                         tasks:Dictionary(uniqueKeysWithValues:(1...6).map { ($0, .support) }))
         #expect((2...6).contains(stages.count))
         #expect(stages.map(\.id) == Array(1...stages.count))
         #expect(stages.first?.start == 0 && stages.last?.end == 16)
@@ -46,7 +48,7 @@ struct StageReviewTests {
         let alternate = first.select(1)
         #expect(alternate.suggested != first.suggested)
         #expect(alternate.actual == first.actual && alternate.times == first.times)
-        #expect(alternate.selectedIndex == 1 && alternate.select(-1) == alternate)
+        #expect(alternate.selectedIndex == 1 && alternate.select(-2) == alternate)
         #expect(try JSONDecoder().decode(ReviewStage.self, from: JSONEncoder().encode(alternate)) == alternate)
     }
 
@@ -68,10 +70,12 @@ struct StageReviewTests {
 
     @Test func changingPossessionDoesNotChangeTheFacts() throws {
         let hero = skater(.focus) { _ in CGPoint(x: 0.5, y: 0.60) }
-        let play = RinkPlay(tokens: [hero])
+        let danger = skater(.opponent) { _ in CGPoint(x:0.65,y:0.31) }
+        let mate = skater(.teammate) { _ in CGPoint(x:0.54,y:0.60) }
+        let play = RinkPlay(tokens: [hero, danger, mate])
         let base = StageReview.analyze(play: play, start: 0, end: 6, possession: .away, direction: .left)
         let changed = StageReview.analyze(play: play, start: 0, end: 6, possession: .away,
-                                          direction: .left, possessions: [2: .home])
+                                          direction: .left, possessions: [2: .home], tasks:[2:.support])
         #expect(base.map(\.times) == changed.map(\.times))
         #expect(base.map(\.actual) == changed.map(\.actual))
         #expect(base.first == changed.first)
@@ -84,8 +88,9 @@ struct StageReviewTests {
         let line = 1 - RinkGeometry.blueLine
         let hero = skater(.focus, ticks: 14) { _ in CGPoint(x: line - 0.025, y: 0.50) }
         let rival = skater(.opponent, ticks: 14) { i in CGPoint(x: line - 0.005, y: 0.39 + 0.015 * Double(i)) }
-        let stage = try #require(StageReview.analyze(play: RinkPlay(tokens: [hero, rival]),
-            start: 0, end: 1.4, possession: .home, direction: .right).first)
+        let mate = skater(.teammate,ticks:14) { _ in CGPoint(x:line-0.076,y:0.50) }
+        let stage = try #require(StageReview.analyze(play: RinkPlay(tokens: [hero, rival, mate]),
+            start: 0, end: 1.4, possession: .home, direction: .right, tasks:[1:.support]).first)
         #expect(!stage.options.isEmpty)
         for path in stage.candidates {
             for (i, point) in path.enumerated() {
@@ -99,8 +104,10 @@ struct StageReviewTests {
     @Test func canSkateBehindTheNetButNotThroughIt() throws {
         for x in [0.0407, 0.9593] {
             let hero = skater(.focus, ticks: 15) { _ in CGPoint(x: x, y: 0.51) }
-            let stage = try #require(StageReview.analyze(play: RinkPlay(tokens: [hero]),
-                                                        start: 0, end: 1.5).first)
+            let mate = skater(.teammate,ticks:15) { _ in CGPoint(x:x,y:0.60) }
+            let stage = try #require(StageReview.analyze(play: RinkPlay(tokens: [hero,mate]),
+                                                        start: 0, end: 1.5, possession:.home,
+                                                        direction:x < 0.5 ? .right : .left, tasks:[1:.support]).first)
             #expect(!stage.suggested.isEmpty)
             for path in stage.candidates {
                 for p in path where abs(p.y - 0.5) <= RinkGeometry.netWidth / 2 {
@@ -113,8 +120,9 @@ struct StageReviewTests {
     @Test func adviceRemainsVisibleWhenAProjectedCameraEdgeIsOblique() throws {
         let hero = skater(.focus, ticks: 14) { _ in CGPoint(x: 0.25, y: 0.5) }
         func inView(_ t: Double, _ p: CGPoint) -> Bool { p.x + p.y * 0.1 < 0.33 - 0.01 * t }
-        let stages = StageReview.analyze(play: RinkPlay(tokens: [hero]), start: 0, end: 1.4,
-                                         possession: .home, direction: .right, canDisplay: inView)
+        let mate = skater(.teammate,ticks:14) { _ in CGPoint(x:0.20,y:0.50) }
+        let stages = StageReview.analyze(play: RinkPlay(tokens: [hero,mate]), start: 0, end: 1.4,
+                                         possession: .home, direction: .right, tasks:[1:.support], canDisplay: inView)
         let stage = try #require(stages.first)
         #expect(!stage.options.isEmpty)
         for route in stage.candidates {
@@ -129,7 +137,7 @@ struct StageReviewTests {
         let hero = skater(.focus) { _ in CGPoint(x: 0.22, y: 0.6) }
         let other = skater(.opponent) { _ in CGPoint(x: 0.22, y: 0.6) }
         let stage = try #require(StageReview.analyze(play: RinkPlay(tokens: [hero, other]),
-                                                    start: 0, end: 6).first)
+                                                    start: 0, end: 6, possession:.lost, direction:.right).first)
         #expect(stage.suggested.isEmpty && stage.selectedIndex == nil)
         #expect(!stage.actual.isEmpty && !stage.reason.isEmpty)
     }

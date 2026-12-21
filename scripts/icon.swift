@@ -14,8 +14,15 @@ let artwork: CGImage? = {
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
     return CGImageSourceCreateImageAtIndex(source, 0, nil)
 }()
-for side in [16,32,128,256,512] {
-    for scale in 1...2 {
+let sides = [16,32,128,256,512]
+let scales = 1...2
+// ImageIO encodes 1x 16/32 pt icons with their legacy masks. Storing PNG
+// data in icp4/icp5 instead can produce garbled icons in macOS list views.
+let icnsData = NSMutableData()
+let icns = CGImageDestinationCreateWithData(icnsData, UTType.icns.identifier as CFString,
+                                            sides.count * scales.count, nil)!
+for side in sides {
+    for scale in scales {
         let size = side * scale
         let c = CGContext(data:nil,width:size,height:size,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
         c.scaleBy(x:CGFloat(size)/1024,y:CGFloat(size)/1024)
@@ -45,27 +52,15 @@ for side in [16,32,128,256,512] {
         }
         let name = "icon_\(side)x\(side)" + (scale == 2 ? "@2x" : "") + ".png"
         let out = CGImageDestinationCreateWithURL(folder.appendingPathComponent(name) as CFURL,UTType.png.identifier as CFString,1,nil)!
-        CGImageDestinationAddImage(out,c.makeImage()!,nil)
+        let image = c.makeImage()!
+        let properties = [kCGImagePropertyDPIWidth: 72 * scale,
+                          kCGImagePropertyDPIHeight: 72 * scale] as CFDictionary
+        CGImageDestinationAddImage(out, image, properties)
         precondition(CGImageDestinationFinalize(out))
+        CGImageDestinationAddImage(icns, image, properties)
     }
-}
-// Encode the ten standard PNG representations directly into an ICNS container.
-let codes = [("icp4",16,1),("ic11",16,2),("icp5",32,1),("ic12",32,2),
-             ("ic07",128,1),("ic13",128,2),("ic08",256,1),("ic14",256,2),
-             ("ic09",512,1),("ic10",512,2)]
-func block(_ tag:String,_ payload:Data) -> Data {
-    var size = UInt32(payload.count+8).bigEndian
-    var b = Data(tag.utf8)
-    withUnsafeBytes(of:&size) { b.append(contentsOf:$0) }
-    b.append(payload)
-    return b
 }
 if CommandLine.arguments.count > 2 {
-    var items = Data()
-    for (tag,side,scale) in codes {
-        let name = "icon_\(side)x\(side)" + (scale == 2 ? "@2x" : "") + ".png"
-        let data = try Data(contentsOf:folder.appendingPathComponent(name))
-        items.append(block(tag,data))
-    }
-    try block("icns",items).write(to:URL(fileURLWithPath:CommandLine.arguments[2]),options:.atomic)
+    precondition(CGImageDestinationFinalize(icns), "Failed to encode AppIcon.icns")
+    try (icnsData as Data).write(to: URL(fileURLWithPath: CommandLine.arguments[2]), options: .atomic)
 }

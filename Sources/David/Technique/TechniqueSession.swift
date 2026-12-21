@@ -25,6 +25,8 @@ final class TechniqueLane: ObservableObject {
     @Published var snapshot: TechniqueSnapshot?
     private var pending: Task<Void, Never>?
     private var lastRequested: Double?
+    var showJoints = false
+    var showDetail = true
 
     init(clip: TechniqueClip, offset: Double, manual: TechniqueTarget?) async throws {
         let asset = try await AnalysisMedia.asset(clip.url)
@@ -60,14 +62,13 @@ final class TechniqueLane: ObservableObject {
     }
 
     func stepped(from seconds: Double, by amount: Int) -> Double {
-        if let cursor = track.makeSampleCursor(presentationTimeStamp: mediaTime(seconds)) {
-            let count = cursor.stepInPresentationOrder(byCount: Int64(amount))
-            let time = cursor.presentationTimeStamp.seconds
-            // A cursor may land just beyond a frame at a rounded presentation timestamp.
-            // Only accept a move in the requested direction, within a plausible frame interval.
-            let dt = (time - seconds) * (amount < 0 ? -1.0 : 1.0)
-            if count != 0, time.isFinite, dt > 0.00001, dt < interval * (Double(abs(amount)) + 0.8) {
-                return min(last, max(start, time))
+        if let cursor = track.makeSampleCursor(presentationTimeStamp:ShiftDetector.frameTime(seconds)) {
+            for _ in 0..<3 {
+                guard cursor.stepInPresentationOrder(byCount:Int64(amount)) != 0 else { break }
+                let time = cursor.presentationTimeStamp.seconds
+                let dt = (time - seconds) * (amount < 0 ? -1.0 : 1.0)
+                // Keep actual timestamps across long exposure frames.
+                if time.isFinite, dt > 0.00005 { return min(last, max(start, time)) }
             }
         }
         return min(last, max(start, seconds + Double(amount) * interval))
@@ -149,7 +150,10 @@ final class TechniqueLane: ObservableObject {
     }
 
     func refresh(at seconds: Double, force: Bool) {
-        guard seconds.isFinite, let selection = selection(at: seconds) else {
+        // A detail crop is only displayed when paused. Avoid running a pose
+        // detector during playback when the skeleton overlay is disabled.
+        guard showJoints || (showDetail && force),
+              seconds.isFinite, let selection = selection(at: seconds) else {
             if pending != nil || snapshot != nil { clearTrace() }
             return
         }
@@ -159,13 +163,13 @@ final class TechniqueLane: ObservableObject {
         pending?.cancel()
         if force { snapshot = nil }
         lastRequested = seconds
-        let reader = reader, track = subject.review
+        let reader = reader, track = subject.review, joints = showJoints
         pending = Task { [weak self] in
             if force { try? await Task.sleep(for: .milliseconds(55)) }
             guard !Task.isCancelled else { return }
             let result: TechniqueSnapshot
             do {
-                result = try await reader.detect(time: seconds, selection: selection, track: track)
+                result = try await reader.detect(time: seconds, selection: selection, track: track, joints: joints)
             } catch {
                 result = TechniqueSnapshot(pose: nil, message: "此帧无法分析", seconds: seconds)
             }
@@ -195,6 +199,19 @@ final class TechniqueSession: ObservableObject {
     @Published var preparing = false
     private var ticker: Task<Void, Never>?
     private var preparation: Task<Void, Never>?
+    private var joints = false
+    private var detail = true
+
+    func overlays(joints: Bool, detail: Bool) {
+        self.joints = joints
+        self.detail = detail
+        for lane in lanes {
+            lane.showJoints = joints
+            lane.showDetail = detail
+            lane.clearTrace()
+            if !playing { lane.refresh(at: lane.origin + elapsed, force: true) }
+        }
+    }
     var lanes: [TechniqueLane] { [primary, reference].compactMap { $0 } }
     var span: Double { lanes.map { $0.last - $0.origin }.min() ?? 0 }
 
@@ -221,6 +238,10 @@ final class TechniqueSession: ObservableObject {
             primary = left
             self.reference = right
             error = warning
+            for lane in lanes {
+                lane.showJoints = joints
+                lane.showDetail = detail
+            }
             let anchor = left.subject.firstAnchor(in: left.origin...left.last)
             let initial = right == nil && record.leftOffset == 0 ? (anchor ?? left.origin) - left.origin : 0
             seek(initial)
@@ -246,7 +267,7 @@ final class TechniqueSession: ObservableObject {
             lane.player.pause()
             if refresh {
                 let time = lane.origin + elapsed
-                lane.player.seek(to: mediaTime(time), toleranceBefore: .zero, toleranceAfter: .zero)
+                lane.player.seek(to: ShiftDetector.frameTime(time), toleranceBefore: .zero, toleranceAfter: .zero)
                 lane.refresh(at: time, force: true)
             }
         }
@@ -318,56 +339,55 @@ final class TechniqueSession: ObservableObject {
         }
     }
 
-    /// Frames across about two and a half seconds of the movement, so the
-    /// assessment is about motion. Returns the frames with one line each.
-    func prepareFrames(callback: @escaping ([String], [Data], Double, Bool) -> Void) {
-        guard !preparing, primary != nil else { return }
+    /// Sample around the paused frame, densely around the instant of contact.
+    /// A missing comparison target must never be counted as evidence for the child.
+    func prepareFrames(callback: @escaping ([TechniqueFrame], Double) -> Void) {
+        guard !preparing, let primary else { return }
         pause()
         let time = elapsed, lanes = self.lanes, span = self.span
-        guard let primary, primary.selection(at: primary.origin + time) != nil else {
-            error = "当前帧无法定位本人，请先跳到已定位的画面。"
+        let anchor = primary.origin + time
+        guard primary.selection(at: anchor) != nil else {
+            error = "此刻没有完整的目标球员定位，请移到能看清本人和冰刀的位置。"
             return
         }
         error = nil
-        func offsets(_ steps: [Double]) -> [Double] {
-            var values = steps.map { min(span, max(0, time + $0)) }
-            values = values.reduce(into: [Double]()) { list, v in if !list.contains(where: { abs($0 - v) < 0.05 }) { list.append(v) } }
-            return values.sorted()
-        }
-        let mine = offsets([-1.25, -0.75, -0.25, 0.25, 0.75, 1.25])
-        let theirs = offsets([-0.6, 0, 0.6])
         preparing = true
         preparation = Task { [weak self] in
+            defer { if !Task.isCancelled { self?.preparing = false } }
             do {
-                var images = [Data]()
-                var lines = [String]()
+                var frames = [TechniqueFrame]()
                 for (index, lane) in lanes.enumerated() {
-                    for second in (index == 0 ? mine : theirs) {
-                        let absolute = lane.origin + second
-                        guard let selection = lane.selection(at: absolute) else { continue }
-                        let track = lane.subject.review
-                        let framePose = try await lane.reader.detect(time: absolute, selection: selection, track: track)
-                        try Task.checkCancellation()
-                        guard let body = framePose.pose?.fullBody ?? track.rect(at: absolute) else { continue }
-                        let crop = TechniqueSelection.tracked(track.rect(at: absolute) ?? body)
-                        let data = try await lane.reader.jpeg(time: absolute, selection: crop)
-                        try Task.checkCancellation()
-                        images.append(data)
-                        lines.append("图\(images.count) · \(index == 0 ? "本人" : "对照") · \(TechniqueMath.clock(absolute))")
+                    let center = lane.origin + time
+                    let limits = lane.origin...(lane.origin + span)
+                    var samples = [TechniqueFrame]()
+                    let subject = lane.subject
+                    if let window = subject.movementWindow(at: center, in: limits) {
+                        let times = TechniqueSubject.frameTimes(around: center, in: window, reference: index > 0)
+                        for absolute in times {
+                            try Task.checkCancellation()
+                            guard let frame = try? await lane.reader.actionFrame(time: absolute,
+                                track: subject.review, reference: index > 0),
+                                frame.seconds >= window.lowerBound - min(0.045,lane.interval),
+                                frame.seconds <= window.upperBound + 0.001,
+                                frame.seconds > (samples.last?.seconds ?? -.infinity) + 0.001 else { continue }
+                            samples.append(frame)
+                        }
                     }
-                    if index == 0 && images.isEmpty {
-                        self?.preparing = false
-                        self?.error = "未识别到目标球员，请定位后再分析。"
-                        return
+                    try Task.checkCancellation()
+                    if index == 0 {
+                        guard samples.count >= 3, let first = samples.first, let last = samples.last,
+                              last.seconds - first.seconds >= 0.19,
+                              samples.contains(where:{ abs($0.seconds - anchor) <= max(0.045,lane.interval) }) else {
+                            self?.error = "当前动作的连续画面不足。请移到一段没有遮挡、能看到本人完整动作的位置。"
+                            return
+                        }
                     }
+                    if index == 0 || samples.count >= 2 { frames += samples }
                 }
                 try Task.checkCancellation()
-                self?.preparing = false
-                callback(lines, images, lanes[0].origin + time, lanes.count > 1)
+                callback(frames, anchor)
             } catch {
-                guard !Task.isCancelled else { return }
-                self?.preparing = false
-                self?.error = "提取分析画面失败。\(error.localizedDescription)"
+                if !Task.isCancelled { self?.error = "提取分析画面失败。\(error.localizedDescription)" }
             }
         }
     }

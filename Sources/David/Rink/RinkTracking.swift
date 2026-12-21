@@ -8,9 +8,14 @@ struct DetectedPlayers: Codable, Equatable {
     var color: JerseyColor
     var focus: [PlayerBox]
     var tokens: [RinkToken]
+    // Older libraries did not check the ice under the skates or compare
+    // shirts against the selected player. Keep those IDs for edit matching
+    // after a rescan, but never display the stale roster as a new formation.
+    static let detectorVersion = 2
+    var version: Int? = Self.detectorVersion
 
     func matches(start: Double, end: Double, color: JerseyColor, boxes: [PlayerBox]) -> Bool {
-        start >= self.start && end <= self.end && self.color == color && focus == boxes
+        version == Self.detectorVersion && start >= self.start && end <= self.end && self.color == color && focus == boxes
     }
 }
 

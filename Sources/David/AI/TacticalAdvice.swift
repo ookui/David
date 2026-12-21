@@ -69,7 +69,7 @@ enum TacticalCoach {
 
     static func request(initial: String, history: [CoachTurn], question: String,
                         context: TacticalContext?, attachments: Bool, conclude: Bool) -> String {
-        var parts = [initial]
+        var parts = [initial,"只评价有画面或标注支持的选择，说明局势、原因和可改进的动作。合理的跑位可以保留。不要用米数比较路线。"]
         if !history.isEmpty {
             parts.append("以下是同一决策点的问答。第一轮提问要求仅适用于当时的信息。请根据后续补充作答。")
             for (i, turn) in history.enumerated() {

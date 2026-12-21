@@ -148,6 +148,7 @@ struct Workspace: View {
                     GameLibrary()
                 } else if let game = store.current {
                     GameWorkspace(game:game).id(game.id)
+                        .onAppear { store.requestFusion(game.id) }
                 }
             }
             .navigationTitle(store.section.title)
@@ -221,12 +222,17 @@ struct GameWorkspace: View {
             }
         }
     }
-    func available(_ movie:MovieSource) -> Bool { FileManager.default.fileExists(atPath:movie.url.path) }
+    func available(_ movie:MovieSource) -> Bool { movie.available }
     func missing(_ movie:MovieSource) -> some View {
         ContentUnavailableView {
-            Label("找不到原片",systemImage:"film")
+            Label(movie.removed == true ? "原片已移除" : "找不到原片",systemImage:"film")
         } description:{ Text(movie.url.path).textSelection(.enabled) }
         actions:{
+            if let saved = game.timeline.first(where: {
+                $0.sourceID == movie.id && $0.status != .excluded && $0.analysis?.covers($0) == true
+            }) {
+                Button("查看已保存片段") { store.open(game, saved, .review) }.buttonStyle(.borderedProminent)
+            }
             Button("重新关联原片…") { store.relink(game,movie) }
             if game.movies.count > 1 {
                 Menu("切换录像") { ForEach(game.movies) { m in Button(m.label) { store.movieID = m.id; store.section = .source } } }

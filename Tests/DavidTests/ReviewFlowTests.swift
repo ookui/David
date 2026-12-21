@@ -236,18 +236,19 @@ struct TrackingCorrectionTests {
         #expect(top.line == nil)
     }
 
-    @Test func comparisonListsOwnRouteSuggestedRouteAndDifference() throws {
+    @Test func comparisonExplainsTheDecisionWithoutInventingDistances() throws {
         var hero = RinkToken(role: .focus)
         hero.samples = (0...40).map { RinkSample(time: Double($0) / 10, point: CGPoint(x: 0.42 + Double($0) * 0.003, y: 0.62), detected: true) }
         var rival = RinkToken(role: .opponent)
         rival.samples = (0...40).map { RinkSample(time: Double($0) / 10, point: CGPoint(x: 0.47, y: 0.58), detected: true) }
-        let stages = StageReview.analyze(play: RinkPlay(tokens: [rival, hero]), start: 0, end: 4, direction: .right)
+        let stages = StageReview.analyze(play: RinkPlay(tokens: [rival, hero]), start:0,end:4,
+                                         possession:.gained,direction:.right,tasks:[1:.carry])
         let stage = try #require(stages.first)
-        let lines = stage.comparison.split(separator: "\n").map(String.init)
-        #expect(lines.count == 3)
-        #expect(lines[0].hasPrefix("实际：") && lines[0].contains("米"))
-        #expect(lines[1].hasPrefix("建议：") && lines[2].hasPrefix("差别："))
-        #expect(!stage.comparison.contains("白板左端") && !stage.comparison.contains("白板右端"))
+        let assessment = try #require(stage.assessment)
+        #expect(assessment.basis.contains("守转攻"))
+        #expect(assessment.judgment == .keep || assessment.judgment == .adjust)
+        #expect(!assessment.cue.isEmpty)
+        #expect(![stage.observation,assessment.basis,assessment.cue,stage.comparison,stage.reason].joined().contains("米"))
     }
 
     @Test func fragmentsShorterThanASecondAreNotStages() {

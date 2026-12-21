@@ -23,6 +23,18 @@ struct ReviewStage: Identifiable, Codable, Equatable {
     let actual: [CGPoint]
     let observation: String
     let options: [RouteOption]
+    var assessment: StageAssessment?
+    var reliableIce = true
+    var isFilm = false
+    var actions: [TacticalAction] = []
+    var breaks: [Double] = []
+    var phaseState: RinkPossession?
+    var phaseTitle: String?
+
+    func action(at time: Double) -> TacticalAction? {
+        actions.filter { FilmRoute.visible(anchor:$0.time,at:time,breaks:breaks) }
+            .min { abs($0.time-time) < abs($1.time-time) }
+    }
     private var choice = 0
 
     init(id: Int, start: Double, end: Double, times: [Double], actual: [CGPoint],
@@ -40,13 +52,21 @@ struct ReviewStage: Identifiable, Codable, Equatable {
     private var selection: RouteOption? { selectedIndex.map { options[$0] } }
     var candidates: [[CGPoint]] { options.map(\.path) }
     var suggested: [CGPoint] { selection?.path ?? [] }
-    var title: String { selection?.title ?? "先观察站位" }
-    var reason: String { selection?.reason ?? "当前可见范围内没有找到可绕开球员的路线。请核对站位和可见冰区。" }
-    var comparison: String { selection?.comparison ?? "仅显示已记录的滑行路线。" }
+    var title: String { phaseTitle ?? assessment?.judgment.rawValue ?? selection?.title ?? "先观察站位" }
+    var reason: String { selection?.reason ?? assessment?.cue ?? "核对站位和可见冰区。" }
+    var comparison: String { selection?.comparison ?? assessment?.basis ?? "仅显示已记录的滑行路线。" }
+
+    var canReview: Bool {
+        reliableIce && (assessment.map { $0.judgment != .check } ?? !options.isEmpty)
+    }
+
+    func accepts(_ index: Int) -> Bool {
+        options.indices.contains(index) || (index == -1 && assessment != nil && canReview)
+    }
 
     func select(_ index: Int) -> ReviewStage {
         var copy = self
-        if options.indices.contains(index) { copy.choice = index }
+        if accepts(index) { copy.choice = index }
         return copy
     }
 }
@@ -70,27 +90,48 @@ enum StageReview {
                         possession: RinkPossession = .unknown, direction: AttackDirection = .unknown,
                         visible: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1),
                         possessions: [Int: RinkPossession] = [:],
+                        tasks: [Int: AttackTask] = [:],
+                        splits: [Double] = [],
+                        reliable: ((Double) -> Bool)? = nil,
+                        videoPoint: ((Double, CGPoint) -> CGPoint?)? = nil,
                         canDisplay: ((Double, CGPoint) -> Bool)? = nil) -> [ReviewStage] {
         guard start.isFinite, end.isFinite, start >= 0, end > start,
               let focus = play.tokens.first(where: { $0.role == .focus }) else { return [] }
         let region = visible.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
         guard !region.isEmpty else { return [] }
-        let segments = phases(focus.samples, within: start...end)
+        var segments = phases(focus.samples, within:start...end)
+        // Apply user-marked turnovers after automatic splitting. The rest of
+        // the shift and its decisions must not move when one stage changes.
+        for cut in splits.sorted() {
+            guard let i = segments.firstIndex(where: { $0.frames[0].time < cut && $0.frames.last!.time > cut }),
+                  let k = segments[i].frames.firstIndex(where: { abs($0.time-cut) < 0.001 }),
+                  k > 0, k < segments[i].frames.count-1 else { continue }
+            let f = segments[i].frames
+            let a = Run(frames:Array(f[...k]),leadIn:segments[i].leadIn)
+            let b = Run(frames:Array(f[k...]),leadIn:f[..<k].last(where: { cut-$0.time >= 0.35 })?.point)
+            if min(a.duration,b.duration) >= minimumStage { segments.replaceSubrange(i...i,with:[a,b]) }
+        }
         return segments.enumerated().map { offset, segment in
             let frames = segment.frames
             let now = frames[0].time
             let actual = frames.map(\.point)
-            let scene = Scene(play: play, frames: frames, possession: possessions[offset + 1] ?? possession,
-                              direction: direction, visible: region)
-            return ReviewStage(id: offset + 1, start: now, end: frames.last!.time,
-                               times: frames.map(\.time), actual: actual,
-                               observation: scene.describe(actual),
-                               options: scene.paths(run: segment, canDisplay: canDisplay))
+            let id = offset + 1
+            let trusted = reliable.map { check in frames.allSatisfy { check($0.time) } } ?? true
+            let scene = Scene(play: play, frames: frames, possession: possessions[id] ?? possession,
+                              direction: direction, visible: region, task: tasks[id] ?? .unknown)
+            let assessment = scene.assess(run: segment, reliable: trusted, videoPoint: videoPoint)
+            let routes = assessment.judgment == .adjust ? scene.paths(run: segment, canDisplay: canDisplay) : []
+            var stage = ReviewStage(id: id, start: now, end: frames.last!.time,
+                                    times: frames.map(\.time), actual: actual,
+                                    observation: trusted ? scene.describe(actual) : "冰面定位不稳定，白板仅示意相对站位。",
+                                    options: routes)
+            stage.assessment = assessment
+            stage.reliableIce = trusted
+            return stage
         }
     }
 
     // A missed observation, hidden player or calibration change is a hard cut.
-    // Favor the longest continuous intervals when many small fragments remain.
     static let minimumStage = 1.0
 
     private static func phases(_ samples: [RinkSample], within range: ClosedRange<Double>) -> [Run] {
@@ -124,13 +165,9 @@ enum StageReview {
         }
         finish()
         guard !runs.isEmpty else { return [] }
-        if runs.count > 6 {
-            runs = Array(runs.sorted { $0.duration > $1.duration }.prefix(6))
-                .sorted { $0.frames[0].time < $1.frames[0].time }
-        }
         let duration = runs.reduce(0.0) { $0 + $1.duration }
-        let target = max(duration >= 2 ? 2 : 1, Int(ceil(min(18, duration) / 3.3)))
-        while runs.count < target {
+        let target = max(duration >= 2 ? 2 : 1, Int(ceil(duration / 3.3)))
+        while runs.count < target || runs.contains(where: { $0.duration > 5.5 }) {
             let viable = runs.indices.filter { runs[$0].duration >= 2 * minimumStage && runs[$0].frames.count >= 3 }
             guard let i = viable.max(by: { runs[$0].duration < runs[$1].duration }) else { break }
             let run = runs[i]
@@ -154,7 +191,7 @@ enum StageReview {
         for i in 1..<(f.count - 1) {
             let middle = f[i]
             let progress = (middle.time - f[0].time) / run.duration
-            guard (0.28...0.72).contains(progress) else { continue }
+            guard (0.28...0.72).contains(progress), middle.time - f[0].time >= minimumStage, f.last!.time - middle.time >= minimumStage else { continue }
             while a + 1 < i && middle.time - f[a+1].time >= 0.38 { a += 1 }
             b = max(b, i + 1)
             while b + 1 < f.count && f[b].time - middle.time < 0.38 { b += 1 }
@@ -204,16 +241,30 @@ enum StageReview {
         let referees: [CGPoint]
         let puck: CGPoint?
         let avoid: [[Obstacle]]
+        let task: AttackTask
+        let early: CGPoint
+        let earlyTime: Double
+        let reference: CGPoint?
+        let partnerMotion: (start: CGPoint, after: CGPoint)?
+        let earlyOpponents: [CGPoint]
 
         init(play: RinkPlay, frames: [Frame], possession: RinkPossession,
-             direction: AttackDirection, visible: CGRect) {
+             direction: AttackDirection, visible: CGRect, task: AttackTask) {
             self.possession = possession.side
             self.phase = possession
             self.direction = direction
             self.visible = visible
             let start = frames[0].point
             origin = start
-            let tokens = play.tokens.filter { $0.role != .focus }
+            self.task = task
+            let decision = frames[0].time
+            let firstMoves = frames.last(where: { $0.time - decision <= 0.85 }) ?? frames[0]
+            early = firstMoves.point
+            earlyTime = firstMoves.time
+            let tokens = play.tokens.filter { token in
+                token.role != .focus && (token.samples.first?.time ?? .infinity) <= frames.last!.time &&
+                    (token.samples.last?.time ?? -.infinity) >= decision - 0.60
+            }
             let initial = tokens.compactMap { token -> (RinkRole, CGPoint)? in
                 guard let p = token.position(at: frames[0].time, proposed: false, causal: true)?.point,
                       RinkBoard.onSurface(p) else { return nil }
@@ -225,8 +276,40 @@ enum StageReview {
             referees = initial.filter { $0.0 == .referee }.map { $0.1 }
             puck = initial.first { $0.0 == .puck }?.1
 
+            // Compare the same teammate at both instants. A new identity or a
+            // reappearance after an occlusion cannot serve as a moving reference.
+            let puckAtStart = initial.first { $0.0 == .puck }?.1
+            let nearby = initial.filter { $0.0 == .teammate }
+            let partner: CGPoint?
+            if let puckAtStart {
+                let nearPuck = nearby.filter { gap($0.1,puckAtStart) < 0.14 }
+                partner = nearPuck.count == 1 ? nearPuck[0].1 : nil
+            } else {
+                partner = nearby.first?.1
+            }
+            reference = partner
+            var movement: (CGPoint, CGPoint)?
+            if let partner, let mate = tokens.first(where: {
+                $0.role == .teammate && $0.position(at:decision,proposed:false,causal:true)?.point == partner
+            }), let first = mate.position(at:decision,proposed:false,causal:true),
+               let last = mate.position(at:firstMoves.time,proposed:false,causal:true), let q = last.point,
+               first.registration == last.registration, last.time - first.time > 0.25 {
+                var previous = first
+                var continuous = true
+                for s in mate.samples where s.time > first.time && s.time <= last.time {
+                    if s.breakBefore == true || s.point == nil || s.registration != first.registration ||
+                        s.time - previous.time > previous.maxGap(for:.teammate) { continuous = false; break }
+                    previous = s
+                }
+                if continuous { movement = (partner,q) }
+            }
+            partnerMotion = movement
+            earlyOpponents = tokens.filter { $0.role == .opponent }.compactMap {
+                $0.position(at:firstMoves.time,proposed:false,causal:true)?.point
+            }
             // Rank routes from information at the decision frame. Later tracks
             // only veto a collision in this replay, never imply puck ownership.
+            guard possession != .unknown, direction != .unknown else { avoid = []; return }
             let fixed = others.map { Obstacle(a: $0, b: $0, radius: min(0.035, gap(start, $0) * 0.94)) }
             var edges = Array(repeating: fixed, count: frames.count - 1)
             for token in tokens where token.role != .puck {
@@ -304,23 +387,6 @@ enum StageReview {
             return "向" + side
         }
 
-        /// Where b lies compared with a, in the same frame.
-        func relative(_ a: CGPoint, _ b: CGPoint) -> String {
-            let d = offset(a, b)
-            var parts: [String] = []
-            if abs(d.x) > 0.02 {
-                switch direction {
-                case .unknown: parts.append(d.x < 0 ? "更靠白板左端" : "更靠白板右端")
-                case .right: parts.append(d.x > 0 ? "更靠前" : "更靠后")
-                case .left: parts.append(d.x < 0 ? "更靠前" : "更靠后")
-                }
-            }
-            if abs(abs(b.y - 0.5) - abs(a.y - 0.5)) > 0.02 {
-                parts.append(abs(b.y - 0.5) < abs(a.y - 0.5) ? "更靠中路" : "更靠边路")
-            }
-            return parts.isEmpty ? "位置相近" : parts.joined(separator: "、")
-        }
-
         func describe(_ actual: [CGPoint]) -> String {
             let final = actual.last!
             let start = place(origin)
@@ -351,23 +417,20 @@ enum StageReview {
         func paths(run: Run, canDisplay: ((Double, CGPoint) -> Bool)?) -> [RouteOption] {
             let span = min(0.27, run.duration * 0.105)
             let progress = run.frames.map { ($0.time - run.frames[0].time) / run.duration }
-            let actual = run.frames.map(\.point)
-            let shorter = possession == .unknown && run.leadIn == nil &&
-                (others.first.map { gap(origin, $0) > 0.22 } ?? true)
             var feasible: [(score: Double, path: [CGPoint])] = []
             for i in 0..<16 {
                 let theta = Double(i) * .pi / 8
                 let dx = cos(theta), dy = sin(theta)
                 for scale in [1.0, 0.58] {
                     let reach = span * scale
-                    for bend in [-0.15, 0.15] {
+                    for bend in [0.0, -0.13, 0.13] {
                         let path = progress.map { t -> CGPoint in
                             let arc = 4 * bend * t * (1 - t)
                             return CGPoint(x: origin.x + reach * (dx * t - dy * arc) / RinkGeometry.aspect,
                                            y: origin.y + reach * (dy * t + dx * arc))
                         }
-                        guard feasiblePath(path) else { continue }
-                        let value = score(path, lead: run.leadIn) + scale * (shorter ? -0.04 : 0.035)
+                        guard fitsTask(path), feasiblePath(path) else { continue }
+                        let value = score(path, lead: run.leadIn) - 0.08 * abs(bend)
                         feasible.append((value, path))
                     }
                 }
@@ -386,7 +449,7 @@ enum StageReview {
                             canDisplay(run.frames.last!.time, path[i])
                     }) else { continue }
                 }
-                let option = explain(path, actual: actual)
+                let option = explain(path)
                 choices.append(option)
                 if choices.count == 3 { break }
             }
@@ -418,7 +481,7 @@ enum StageReview {
                       p.y >= visible.minY, p.y <= visible.maxY else { return false }
                 // Do not send a skater into the attacking zone ahead of an
                 // unconfirmed puck. Our direction is supplied by the coach.
-                if possession == .home {
+                if possession == .home && task != .carry {
                     let far = 1 - RinkGeometry.blueLine, near = RinkGeometry.blueLine
                     if direction == .right, origin.x <= far, p.x > far, (puck?.x ?? 0) <= far { return false }
                     if direction == .left, origin.x >= near, p.x < near, (puck?.x ?? 1) >= near { return false }
@@ -433,185 +496,248 @@ enum StageReview {
             return true
         }
 
-        private var cover: CGPoint? {
-            guard possession == .away, direction != .unknown else { return nil }
-            let ownGoal = CGPoint(x: direction == .right ? RinkGeometry.goalLine : 1 - RinkGeometry.goalLine, y: 0.5)
-            guard let danger = puck ?? opponents.first else {
-                return CGPoint(x: direction == .right ? 0.14 : 0.86, y: 0.5)
+        private var sign: CGFloat { direction == .right ? 1 : -1 }
+
+        private var ownGoal: CGPoint {
+            CGPoint(x: direction == .right ? RinkGeometry.goalLine : 1 - RinkGeometry.goalLine, y: 0.5)
+        }
+
+        /// A marked puck is the priority. Otherwise use the visible goal-side
+        /// threat as a conditional reference, never as a presumed carrier.
+        private var threat: CGPoint? {
+            puck ?? opponents.min { gap($0, ownGoal) < gap($1, ownGoal) }
+        }
+
+        private func cover(from position: CGPoint) -> CGPoint? {
+            guard possession == .away, direction != .unknown, let danger = threat else { return nil }
+            let vector = offset(ownGoal, danger)
+            if vector.x * sign < 0.12 {
+                return CGPoint(x: ownGoal.x + sign * 0.048, y: danger.y < 0.5 ? 0.44 : 0.56)
             }
-            let fraction = min(0.76, 0.25 / max(0.01, gap(danger, ownGoal)))
-            return CGPoint(x: danger.x + (ownGoal.x - danger.x) * fraction,
-                           y: danger.y + (ownGoal.y - danger.y) * fraction)
+            // Project onto the shooting lane, staying goal-side of the threat.
+            // Never pull a defender who is already inside back out to the puck.
+            let here = offset(ownGoal, position)
+            let d = length(vector)
+            let along = (here.x * vector.x + here.y * vector.y) / d
+            let f = max(0.07, min(d * 0.84, along)) / d
+            return CGPoint(x: ownGoal.x + f * (danger.x-ownGoal.x), y: ownGoal.y + f * (danger.y-ownGoal.y))
+        }
+
+        private var cover: CGPoint? { cover(from:origin) }
+
+        private func between(_ rival: CGPoint, _ a: CGPoint, _ b: CGPoint, tolerance: CGFloat) -> Bool {
+            let v = offset(a,b), r = offset(a,rival)
+            let along = (v.x*r.x + v.y*r.y) / max(1e-9,v.x*v.x + v.y*v.y)
+            return (0.06...0.94).contains(along) && clearance(a,b,from:rival,to:rival) < tolerance
         }
 
         private func laneOpen(_ a: CGPoint, _ b: CGPoint) -> Bool {
-            opponents.allSatisfy { clearance(a, b, from: $0, to: $0) > 0.055 }
+            !opponents.contains { between($0,a,b,tolerance:0.055) }
+        }
+
+        private func facesPressure(_ dest: CGPoint) -> Bool {
+            opponents.contains { rival in
+                let v = offset(origin,dest), r = offset(origin,rival)
+                // A defender already next to us must not count as a new
+                // obstruction if the skater is moving away from that defender.
+                return v.x*r.x + v.y*r.y > 0 && clearance(origin,dest,from:rival,to:rival) < 0.055
+            }
+        }
+
+        private var second: Bool {
+            guard let puck else { return false }
+            return teammates.contains { gap($0,puck) + 0.04 < gap(origin,puck) }
+        }
+
+        /// A useful change must address the specific problem from the first
+        /// strides. Maximising open space alone could send the player backwards.
+        private func fitsTask(_ path: [CGPoint]) -> Bool {
+            guard let dest = path.last, path.count > 1 else { return false }
+            let step = path[1]
+            switch possession {
+            case .home:
+                guard (dest.x-origin.x)*sign >= -0.012 else { return false }
+                if task == .carry {
+                    return (dest.x-origin.x)*sign > 0.01 && !facesPressure(dest)
+                }
+                guard let mate = reference else { return false }
+                let width = abs(dest.y - mate.y)
+                return gap(dest,mate) > 0.115 && laneOpen(dest,mate) &&
+                    (width > min(0.14,abs(origin.y-mate.y) + 0.025) ||
+                     (!laneOpen(origin,mate) && width > 0.06))
+            case .away:
+                guard let target = cover else { return false }
+                return gap(dest,cover(from:dest) ?? target) + 0.02 < gap(origin,target) &&
+                    gap(step,target) <= gap(origin,target) && (dest.x-origin.x)*sign <= 0.012
+            case .loose:
+                guard let puck else { return false }
+                let ideal = second ? 0.20 : 0.09
+                return abs(gap(dest,puck)-ideal) + 0.018 < abs(gap(origin,puck)-ideal) &&
+                    (!second || teammates.allSatisfy { gap(dest,$0) > 0.09 })
+            default: return false
+            }
         }
 
         private func score(_ path: [CGPoint], lead: CGPoint?) -> Double {
             let end = path.last!
             let free = others.map { gap(end, $0) }.min() ?? 0.3
-            let room = min(0.25, free)
-            // Do not reward skating into a corner just because it is empty.
             let edge = min(end.y, 1 - end.y, end.x * RinkGeometry.aspect, (1 - end.x) * RinkGeometry.aspect)
-            var value = 0.65 * room + 0.8 * min(0.13, edge) - abs(end.y - 0.5) * 0.09
+            var value = 0.6 * min(0.22, free) + 0.65 * min(0.13, edge)
             if let lead, gap(lead, origin) > 0.009 {
                 let a = offset(lead, origin), b = offset(origin, path[1])
-                value += 0.093 * (a.x * b.x + a.y * b.y) / max(1e-9, length(a) * length(b))
+                value += 0.07 * (a.x * b.x + a.y * b.y) / max(1e-9, length(a) * length(b))
             }
-            if let target = cover {
-                // Just after losing the puck the first strides must go back.
+            if let target = cover(from:end) {
                 value -= (phase == .lost ? 2.3 : 1.65) * gap(end, target)
             } else if possession == .loose, let puck {
-                let support = teammates.contains { gap($0, puck) < gap(origin, puck) }
-                value -= 1.25 * abs(gap(end, puck) - (support ? 0.20 : 0.09))
+                value -= 1.25 * abs(gap(end, puck) - (second ? 0.20 : 0.09))
             } else if possession == .home {
-                if let team = teammates.first {
+                if task == .support, let team = reference {
                     value -= 0.52 * abs(gap(end, team) - 0.32)
-                    if laneOpen(end, team) { value += 0.12 }
-                    value += 0.32 * min(0.19, abs(end.y - team.y))
+                    value += 0.6 * min(0.19, abs(end.y - team.y))
                 }
-                if direction != .unknown {
-                    // Just after winning it back, get open and move up before the opponent recovers.
-                    value += (direction == .right ? 1 : -1) * (end.x - origin.x) * (phase == .gained ? 1.45 : 1.10)
-                }
-                if phase == .gained { value += 0.18 * min(0.3, abs(end.y - origin.y)) }
-            } else if possession == .away {
-                // Without a known goal side, prefer an inside position.
-                value -= 0.85 * abs(end.y - 0.5)
-            } else if let team = teammates.first, gap(origin, team) < 0.28 {
-                value += min(0.25, gap(end, team)) * 0.45
+                value += sign * (end.x - origin.x) * (phase == .gained ? 1.45 : 1.10)
             }
             return value
         }
 
-        /// Distance along a polyline, in metres on the standard rink.
-        private func metres(_ path: [CGPoint]) -> Double {
-            zip(path, path.dropFirst()).reduce(0) { $0 + RinkGeometry.metres($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
-        }
-
-        private func m(_ value: Double) -> String {
-            value < 1 ? "不到 1 米" : "约 \(Int(value.rounded())) 米"
-        }
-
-        /// Where b lies compared with a, with each component in metres.
-        func shift(_ a: CGPoint, _ b: CGPoint) -> String {
-            let along = Double(b.x - a.x) * RinkGeometry.lengthMetres
-            let wide = (Double(abs(b.y - 0.5)) - Double(abs(a.y - 0.5))) * RinkGeometry.widthMetres
-            var parts: [String] = []
-            if abs(along) >= 1 {
-                switch direction {
-                case .unknown: parts.append((along < 0 ? "往白板左端 " : "往白板右端 ") + m(abs(along)))
-                case .right: parts.append((along > 0 ? "往前 " : "往后 ") + m(abs(along)))
-                case .left: parts.append((along < 0 ? "往前 " : "往后 ") + m(abs(along)))
-                }
+        /// Even without a rink calibration, a straight passing lane projects
+        /// to a line in the same frame. Only discuss visible alignment. Do not
+        /// infer distance, direction, possession, or an ice destination here.
+        private func screenLanes(start: Double, videoPoint: (Double, CGPoint) -> CGPoint?) -> StageAssessment? {
+            guard possession == .home, task == .support, let partner = partnerMotion,
+                  let a = videoPoint(start,origin), let b = videoPoint(start,partner.start),
+                  let c = videoPoint(earlyTime,early), let d = videoPoint(earlyTime,partner.after),
+                  gap(a,b) > 0.09, gap(c,d) > 0.09 else { return nil }
+            let before = opponents.compactMap { videoPoint(start,$0) }
+            let after = earlyOpponents.compactMap { videoPoint(earlyTime,$0) }
+            let blocked = after.contains { between($0,c,d,tolerance:0.031) }
+            let wasBlocked = before.contains { between($0,a,b,tolerance:0.031) }
+            if blocked {
+                let action = wasBlocked ? "起步前后都有对手位于你和队友的连线上。" : "起步后有对手位于你和队友的连线上。"
+                return StageAssessment(.check,action + "如果这名队友准备传球，直传有被截的风险。","回看能否先向防守人侧面移动，露出杆面。")
             }
-            if abs(wide) >= 1 { parts.append((wide < 0 ? "往中路 " : "往边路 ") + m(abs(wide))) }
-            return parts.isEmpty ? "基本在同一位置" : parts.joined(separator: "、")
+            if wasBlocked && !after.isEmpty {
+                return StageAssessment(.check,"起步时你和队友之间有对手，随后画面中这条连线上没有标出的对手。","若是这名队友持球，回看他抬头时你的杆面是否已经露出来。")
+            }
+            if !before.isEmpty && !after.isEmpty {
+                return StageAssessment(.check,"起步前后，画面中标出的对手都没有站在你和这名队友的连线上。","如果他正准备传球，回看自己的杆面是否可见，对手能否伸杆拦截。")
+            }
+            return nil
         }
 
-        /// Three fixed lines: what was done, what is suggested, and what the
-        /// difference changes on the ice. Every figure comes from the board.
-        func contrast(_ path: [CGPoint], actual: [CGPoint]) -> String {
-            let dest = path.last!, final = actual.last!
-            let ownMove = gap(origin, final) < 0.022 ? "在\(place(origin))附近来回，基本没有离开起点"
-                : "从\(place(origin))\(heading(origin, final))滑到\(place(final))，全程\(m(metres(actual)))"
-            let advice = gap(origin, dest) < 0.022 ? "留在起点附近观察"
-                : "从同一起点\(heading(origin, dest))滑到\(place(dest))，全程\(m(metres(path)))"
-            var lines = ["实际：" + ownMove + "。", "建议：" + advice + "。"]
-            if gap(final, dest) > 0.032 {
-                var effect: [String] = []
-                if let rival = opponents.min(by: { gap(final, $0) < gap(final, $1) }) {
-                    let before = RinkGeometry.metres(rival.x - final.x, rival.y - final.y)
-                    let after = RinkGeometry.metres(rival.x - dest.x, rival.y - dest.y)
-                    if abs(after - before) >= 1 {
-                        effect.append("离最近对手的起始位置由\(m(before))变为\(m(after))")
+        func assess(run: Run, reliable: Bool, videoPoint: ((Double, CGPoint) -> CGPoint?)?) -> StageAssessment {
+            guard phase != .unknown else {
+                return StageAssessment(.check,"轨迹能显示球员怎么滑，无法据此判断哪一方刚拿到球。","在上方选择这段开始时的场上状态。")
+            }
+            guard direction != .unknown else {
+                return StageAssessment(.check,"进攻方向未定，无法区分回防和向前跟进。","先确认本方球门在哪一端。")
+            }
+            let context = phase == .gained ? "守转攻时，" : (phase == .lost ? "刚丢球时，" : "")
+            if possession == .home && task == .unknown {
+                return StageAssessment(.check,context + "持球推进和无球接应的判断标准不同。","请确认目标球员在这次进攻中是否持球。")
+            }
+            guard reliable else {
+                if let videoPoint, let observation = screenLanes(start:run.frames[0].time,videoPoint:videoPoint) {
+                    return observation
+                }
+                let hint: String
+                switch phase {
+                case .gained, .home:
+                    hint = task == .carry ? "看拿球时正面有没有人逼抢，侧面有没有队友接应。" : "看起步后是否与持球队友错开，能否让他看到接球的杆面。"
+                case .lost, .away: hint = "看回滑时有没有留在对手与本方球门之间。"
+                default: hint = "先看谁更接近冰球，再判断是否该上抢。"
+                }
+                return StageAssessment(.check,"地标不足，无法把镜头移动和球员的冰上位移可靠分开。",hint + "固定机位可在白板齿轮菜单校准冰面。")
+            }
+            let forward = (early.x-origin.x)*sign
+            guard run.frames.count >= 3, run.frames.contains(where: { (0.40...0.85).contains($0.time-run.frames[0].time) }) else {
+                return StageAssessment(.check,"起步阶段缺少连续的冰刀位置。","先核对目标球员的追踪。")
+            }
+            if possession == .home {
+                if task == .carry {
+                    if let puck, gap(puck,origin) > 0.16 {
+                        return StageAssessment(.check,"标出的冰球离目标球员较远，与本人持球的标注不符。","核对冰球位置和起步时的持球人。")
                     }
-                }
-                if let mate = teammates.min(by: { gap(final, $0) < gap(final, $1) }) {
-                    let was = laneOpen(final, mate), now = laneOpen(dest, mate)
-                    if was != now { effect.append(now ? "与最近队友之间的传球线从被挡变为畅通" : "与最近队友之间的传球线会被挡住，这是代价") }
-                }
-                if let target = cover {
-                    let before = RinkGeometry.metres(target.x - final.x, target.y - final.y)
-                    let after = RinkGeometry.metres(target.x - dest.x, target.y - dest.y)
-                    if abs(after - before) >= 1 {
-                        effect.append("离需要封堵的位置由\(m(before))变为\(m(after))")
+                    guard !opponents.isEmpty else {
+                        return StageAssessment(.check,"看不到防守人的位置，无法判断持球方向是否合适。","在白板补上第一名防守人。")
                     }
+                    if facesPressure(early), gap(origin,early) > 0.025 {
+                        return StageAssessment(.adjust,context + "带球起步朝向对手原来的封堵位置，容易被伸杆干扰。","先看防守人的杆位，侧移避开正面压力。")
+                    }
+                    if forward > 0.014 && !facesPressure(early) {
+                        return StageAssessment(.keep,context + "持球向前，起步线路避开了已标出的防守人。","保留这个方向，再看有没有队友从侧面跟进。")
+                    }
+                    return StageAssessment(.check,"起步没有明显向前。护球和等队友跟上也可能需要减速。","回看接球时身体朝向和对手的杆位。")
                 }
-                let tail = effect.isEmpty ? "终点周围的站位差别不大，重点看两条线的方向。" : effect.joined(separator: "；") + "。"
-                lines.append("差别：建议终点比实际终点" + shift(final, dest) + "；" + tail)
-            } else {
-                let middle = min(path.count, actual.count) / 2
-                if path.indices.contains(middle), actual.indices.contains(middle), gap(path[middle], actual[middle]) > 0.032 {
-                    lines.append("差别：两条线终点相近，建议路线在中段" + shift(actual[middle], path[middle]) + "，先绕开起点附近的球员再到同一位置。")
-                } else {
-                    lines.append("差别：两条线几乎重合，实际路线可以保留，重点回看转身前有没有抬头观察。")
+                guard let partner = partnerMotion else {
+                    if puck != nil && reference == nil {
+                        return StageAssessment(.check,"冰球旁没有唯一可辨认的队友，无法确定接应对象。","核对冰球位置和附近球员的阵营。")
+                    }
+                    return StageAssessment(.check,"起步前后没有连续定位到同一名队友，无法判断接应角度的变化。","核对队友阵营和位置，可在白板补标冰球。")
                 }
+                let width = abs(early.y - partner.after.y)
+                let before = abs(origin.y - partner.start.y)
+                let after = gap(early,partner.after)
+                let blocked = earlyOpponents.contains { between($0,early,partner.after,tolerance:0.047) }
+                if after < 0.115 || (after < 0.46 && width < 0.075 && before > width + 0.04) {
+                    return StageAssessment(.adjust,context + "起步后与队友挤到同一条线路上，一名防守人就可能兼顾两人。","先向侧面错开，再跟进接应，让队友多一个出球角度。")
+                }
+                if blocked && after < 0.70 {
+                    if puck == nil && teammates.count > 1 {
+                        return StageAssessment(.check,context + "你和最近的队友之间有防守人，其他队友也在画面中。","在白板标出冰球，核对你在接应哪名队友。")
+                    }
+                    return StageAssessment(.adjust,context + "起步后你和队友之间有防守人。若他准备传给你，直传容易被截。","先横移到防守人一侧，让传球线离开他的杆位。")
+                }
+                if width > 0.10 && after < 0.64 && (width > before + 0.025 || forward > 0.014) {
+                    return StageAssessment(.keep,context + "前几步与队友保持了横向间隔，给侧向接应留出了角度。","保留这个间隔，接球前回头看防守人。")
+                }
+                return StageAssessment(.check,context + "仅凭与一名队友的间距，看不出是否错过接球机会。","回看持球队员抬头时，自己是否在他能传到的一侧。")
             }
-            return lines.joined(separator: "\n")
+            if let target = cover {
+                let source = puck == nil ? "以画面中离本方球门最近的对手为参照，" : "以冰球的起始位置为参照，"
+                let remaining = gap(early,cover(from:early) ?? target)
+                let change = remaining - gap(origin,target)
+                if remaining > 0.065 && (change > 0.025 || (gap(origin,target) > 0.15 && change > -0.012)) {
+                    return StageAssessment(.adjust,context + source + "前几步未能收住通往门前的线路。若由你保护中路，对手会有向内切入的空间。","先保护门前的传射线路，再判断是否上抢。")
+                }
+                if change < -0.022 || remaining <= 0.065 {
+                    return StageAssessment(.keep,context + source + "前几步靠近或守住了门前的封堵位置，能限制对手从中路接近球门。","继续保持内侧位置，转头检查身后的接应人。")
+                }
+                return StageAssessment(.check,source + "起步后对门前线路的保护没有明显变化。","确认自己负责上抢还是保护门前。")
+            }
+            if possession == .loose, let puck {
+                let delta = gap(early,puck) - gap(origin,puck)
+                if second && gap(early,puck) < 0.12 && delta < -0.02 {
+                    return StageAssessment(.adjust,"已有队友更接近球，你也滑向同一点，球弹到外侧时可能没人接应。","与上抢的队友错开，准备接第二点。")
+                }
+                if !second && delta < -0.03 {
+                    return StageAssessment(.keep,"起步靠近了争抢点，画面中没有队友明显比你更靠近球。","接近时看对手杆位，准备把球拨给队友。")
+                }
+                return StageAssessment(.check,"球权未定，冰球反弹方向会改变上抢时机。","先看冰球的下一次移动。")
+            }
+            return StageAssessment(.check, possession == .loose ? "没有标出争抢点。" : "没有标出冰球或对手，无法判断回防线路。",
+                                   "在白板上标出冰球或关键球员，再看起步方向。")
         }
 
-        private func explain(_ path: [CGPoint], actual: [CGPoint]) -> RouteOption {
-            let dest = path.last!, final = actual.last!
-            let heading = self.heading(origin, dest)
-            let title: String
-            let reason: String
-            if (origin.x < RinkGeometry.goalLine || origin.x > 1 - RinkGeometry.goalLine) && abs(origin.y - 0.5) < 0.12 {
-                title = "\(heading)绕出门后"
-                reason = "从球门后方沿弧线绕开球网，出门前先看近侧有没有人封堵。"
-            } else if let target = cover, gap(dest, target) < gap(origin, target) {
-                title = "\(heading)回防"
-                let goal = "本方"
-                if puck != nil {
-                    reason = "对方控球，先往冰球与\(goal)球门之间滑，缩小正面射门角度。"
-                } else if !opponents.isEmpty {
-                    reason = "对方控球，先往最近对手与\(goal)球门之间靠，转头确认球在哪里。"
-                } else {
-                    reason = "对方控球，先朝\(goal)球门前方回收，转头观察哪名对手正在跟进。"
-                }
-            } else if possession == .home, direction != .unknown,
-                      (direction == .right ? ((1 - RinkGeometry.blueLine - 0.08)...(1 - RinkGeometry.blueLine)).contains(origin.x)
-                                           : (RinkGeometry.blueLine...(RinkGeometry.blueLine + 0.08)).contains(origin.x)),
-                      (direction == .right ? dest.x <= 1 - RinkGeometry.blueLine : dest.x >= RinkGeometry.blueLine) {
-                title = "\(heading)兜弧等球"
-                reason = "接近进攻蓝线。若你没有持球，先横向兜弧，等冰球过线后再跟进。"
-            } else if possession == .home, let mate = teammates.first, laneOpen(dest, mate) {
-                title = "\(heading)拉开接应"
-                let pass = laneOpen(origin, mate) ? "换一个接球角度" : "绕开起点时挡在传球线上的对手"
-                reason = "若球在队友手中，这条线可以\(pass)。先确认他能看见你，再亮出杆面。"
-            } else if possession == .home, direction != .unknown,
-                      (direction == .right ? dest.x > origin.x : dest.x < origin.x) {
-                title = "\(heading)跟进"
-                reason = "我方控球，若你负责前场接应，先看身侧有没有队友，再朝进攻方向跟进。"
-            } else if possession == .loose, let puck {
-                let second = teammates.contains { gap($0, puck) < gap(origin, puck) }
-                title = second ? "\(heading)接应第二点" : "\(heading)观察争球"
-                reason = second ? "有队友离球更近，先与他错开，准备接应他拨出的球。" :
-                    "观察争球方向，留出转弯空间，球弹出时再决定是否上前。"
-            } else if possession == .away, abs(dest.y - 0.5) < abs(origin.y - 0.5) {
-                title = "\(heading)收住中路"
-                reason = "对方控球，先观察中路有没有漏人，确认本方球门的位置再决定跟防方向。"
-            } else if possession == .away {
-                title = "\(heading)调整防守站位"
-                reason = "对方控球。先确认球的位置和自己的防守对象，保持可以转身回追的角度。"
-            } else if let rival = opponents.first, gap(origin, rival) < 0.22, gap(dest, rival) > gap(origin, rival) {
-                title = "\(heading)拉开距离"
-                reason = "起点附近标有对手。若需要摆脱盯防，可以先绕开他的站位，再回头看球。"
-            } else if let mate = teammates.first, gap(origin, mate) < 0.22, gap(dest, mate) > gap(origin, mate) {
-                title = "\(heading)错开队友"
-                reason = "起点与队友较近。若你负责接应，先与他错开，让持球队员多一个选择。"
-            } else if abs(dest.y - 0.5) + 0.05 < abs(origin.y - 0.5) {
-                title = "\(heading)内切观察"
-                reason = "向中路靠一点，给自己留出两侧转弯的空间。先看内侧有没有来人。"
+        private func explain(_ path: [CGPoint]) -> RouteOption {
+            let dest = path.last!
+            let title: String, reason: String
+            if possession == .away {
+                title = "保护门前"
+                reason = "沿这条线回滑能缩小门前的空当。若队友已补位，先确认分工。"
+            } else if possession == .loose {
+                title = "接应第二点"
+                reason = "给先到球旁的队友留出转身空间，同时照顾可能弹出的球。"
+            } else if task == .carry {
+                title = "避开正面压力"
+                reason = "从防守人侧面推进，避免把球直接带向他的杆位。"
             } else {
-                title = "\(heading)滑小弧线"
-                reason = "用小弧线保持滑行，转头找球和身边的对手。看清球权后再决定是否加速。"
+                title = "拉开接应"
+                reason = "和起点的队友错开，让开已标出对手的封堵位置。先确认持球队员能看到你。"
             }
-
-            let compare = contrast(path, actual: actual)
-            let lead = phase == .lost ? "刚丢球，前三步先回位。" : (phase == .gained ? "刚抢回球，先给持球队友出口。" : "")
-            return RouteOption(path: path, title: title, reason: lead + reason, comparison: compare)
+            let action = heading(origin,dest) + "，" + title + "。"
+            return RouteOption(path:path,title:title,reason:reason,comparison:action)
         }
     }
 }

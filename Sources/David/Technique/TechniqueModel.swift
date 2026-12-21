@@ -79,6 +79,7 @@ struct TechniqueCheckpoint: Identifiable, Equatable {
 /// short checklist; joint angles from single frames are not used.
 enum TechniqueFocus: String, CaseIterable {
     case posture = "滑行姿态"
+    case coordination = "身体协调"
     case stance = "基本站姿"
     case stick = "持杆姿态"
     case defense = "防守蹬冰"
@@ -86,14 +87,26 @@ enum TechniqueFocus: String, CaseIterable {
     case puck = "控球技术"
     case shot = "传射技术"
 
+    static let core: [TechniqueFocus] = [.posture, .coordination, .puck]
+
+    var title: String {
+        switch self {
+        case .puck: return "运拨球与护球"
+        case .coordination: return "重心与身体协调"
+        case .defense: return "后退滑行"
+        default: return rawValue
+        }
+    }
+
     var question: String {
         switch self {
-        case .posture: return "连续看几次蹬冰：身体够不够低，蹬冰和收腿是否完整。"
+        case .posture: return "从屈膝、蹬冰到收腿，支撑腿能否保持弯曲，收脚是否连贯？"
+        case .coordination: return "换脚时髋部如何移动，肩膀和头部是否稳定，摆臂能否配合蹬冰？"
         case .stance: return "停下准备或等待时，是否随时能向任一方向出发。"
         case .stick: return "滑行和准备时，杆是否在身前、贴冰、随时能接球。"
-        case .defense: return "后退滑行和转身时，是否坐得低、两脚连续蹬冰、杆封住前方。"
+        case .defense: return "后退滑行和转身时，屈膝、蹬冰和开胯能否连贯完成？"
         case .turn: return "从入弯到出弯，转头、压刃和交叉步是否连贯。"
-        case .puck: return "带球时，抬头、球的位置和手腕动作是否到位。"
+        case .puck: return "杆刃能否连续控制冰球，换面和护球时手脚是否协调？"
         case .shot: return "传球或射门前后，重心转移和随挥方向是否到位。"
         }
     }
@@ -104,11 +117,15 @@ enum TechniqueFocus: String, CaseIterable {
         }
         switch self {
         case .posture: return [
-            c("knee", "膝盖弯曲，身体压低", "从侧面看，膝盖在脚尖上方附近，不是直腿滑"),
+            c("knee", "膝盖弯曲，身体压低", "对比准备蹬冰和单脚支撑时的髋、膝弯曲程度"),
             c("back", "上身前倾，背部平直", "胸口朝前下方，不弓背、不直立"),
-            c("push", "蹬冰向侧后方，腿完全伸直", "每一步都把腿蹬到伸直，不是向正后方刨冰"),
+            c("push", "蹬冰与动作阶段匹配", "区分加速短步和持续滑行，看蹬冰腿能否向外伸展"),
             c("recover", "收腿回到身体正下方", "收回的脚经过身体下方，再开始下一步"),
-            c("head", "抬头看前方", "滑行时视线在前方，不盯着冰面")]
+            c("head", "头部保持抬起", "看头盔朝向是否长时间向下")]
+        case .coordination: return [
+            c("shift", "换脚时身体随支撑脚移动", "连续看两次换脚，髋部能否平稳移到新的支撑脚上方"),
+            c("balance", "单脚支撑时头肩稳定", "比较头盔、肩线和髋部的相对位置，观察是否反复起伏或侧倒"),
+            c("timing", "上肢动作与蹬冰配合", "无球时看摆臂和换脚节奏，持杆时看手部动作有没有打断下肢节奏")]
         case .stance: return [
             c("width", "两脚略宽于肩", "两脚分开，站得稳，被碰也不容易倒"),
             c("bend", "屈膝屈髋，重心在前脚掌", "随时能起步，脚跟不压死"),
@@ -123,7 +140,7 @@ enum TechniqueFocus: String, CaseIterable {
             c("sit", "坐得低，背直", "像坐在椅子上，膝盖弯，上身不后仰"),
             c("ccut", "两脚交替做 C 字蹬冰", "左右脚轮流向外画弧，后滑有速度"),
             c("balance", "重心在两脚之间，不后仰", "后滑时身体稳定，不左右大幅摆动"),
-            c("stick", "杆在身前，封住传球和来人方向", "杆刃贴冰，对着持球人"),
+            c("stick", "后滑时持杆稳定", "双手在身前，转身时杆刃是否跟着身体平稳移动"),
             c("pivot", "转身（开胯）时不停顿", "从后滑转为前滑时，速度不掉、不站起来")]
         case .turn: return [
             c("look", "先转头看去的方向", "转弯前头和肩先转过去"),
@@ -131,9 +148,9 @@ enum TechniqueFocus: String, CaseIterable {
             c("cross", "交叉步连续", "外侧脚跨过内侧脚，不停顿"),
             c("exit", "出弯时加速", "出弯后立刻蹬冰，不是滑行减速")]
         case .puck: return [
-            c("head", "带球时抬头", "能看到队友和对手，不一直盯球"),
-            c("front", "球在身体前侧", "球不跑到身后或太靠脚"),
-            c("wrist", "用手腕带球，手臂放松", "拨球幅度小、节奏快"),
+            c("head", "运球时能短暂抬头", "拨球前后看头盔朝向，不从单帧猜测视线"),
+            c("front", "球保持在可控范围", "观察冰球是否随杆刃换面，是否频繁滑到够不到的位置"),
+            c("wrist", "正反手换面连贯", "看杆刃与球接触时上手能否转动，拨球时下肢是否继续滑行"),
             c("protect", "变向时用身体护球", "对手靠近时身体挡在对手和球之间")]
         case .shot: return [
             c("look", "出手前先看目标", "传球前看队友，射门前看球门"),
@@ -304,6 +321,18 @@ enum TechniqueSelection: Sendable, Equatable {
             .integral.intersection(CGRect(origin:.zero,size:size))
     }
 
+    /// A narrow box centred on the torso cuts off the stick toe and the
+    /// puck. Include ice on both sides, while retaining the original box
+    /// as an independent identity cue in the request.
+    func actionCrop(in size: CGSize) -> CGRect {
+        guard case .tracked(let rect) = self else { return crop(in: size) }
+        let h = rect.height * size.height
+        let w = max(2.25 * h, 1.8 * rect.width * size.width)
+        return CGRect(x: rect.midX * size.width - w/2,
+                      y: rect.minY * size.height - 0.16*h, width: w, height: 1.55*h)
+            .integral.intersection(CGRect(origin: .zero, size: size))
+    }
+
     func crop(in size: CGSize) -> CGRect {
         let center: CGPoint, width: Double, height: Double
         switch self {
@@ -341,8 +370,8 @@ actor TechniqueReader {
         self.generator = g
     }
 
-    func detect(time: Double, selection: TechniqueSelection, track: ReviewTrack? = nil) async throws -> TechniqueSnapshot {
-        let frame = try await generator.image(at: CMTime(seconds: time, preferredTimescale: 60000))
+    func detect(time: Double, selection: TechniqueSelection, track: ReviewTrack? = nil, joints: Bool = true) async throws -> TechniqueSnapshot {
+        let frame = try await generator.image(at: ShiftDetector.frameTime(time))
         try Task.checkCancellation()
         let image = frame.image
         let size = CGSize(width: image.width, height: image.height)
@@ -353,6 +382,13 @@ actor TechniqueReader {
             }
             focus = .tracked(rect)
         } else { focus = selection }
+        let detail = focus.actionCrop(in: size)
+        let bounds = detail.applying(CGAffineTransform(scaleX:1/size.width,y:1/size.height))
+        let closeup = image.cropping(to: detail)
+        guard joints else {
+            return TechniqueSnapshot(pose: nil, message: "目标球员特写", seconds: time,
+                                     closeup: closeup, closeupBounds: bounds)
+        }
         let region = focus.inferenceCrop(in: size)
         guard !region.isEmpty, let cropped = image.cropping(to: region) else { throw TechniqueFailure.noFrame }
         // A distant player can be under 60 px tall. Upsample only the ROI so
@@ -386,9 +422,8 @@ actor TechniqueReader {
             } else { pose = nil }
         }
         let hint = poses.isEmpty ? "关节不清晰，可暂停后手动测角" : "关节与所选球员无法匹配，已隐藏"
-        let bounds = region.applying(CGAffineTransform(scaleX:1/size.width,y:1/size.height))
         return TechniqueSnapshot(pose: pose, message: pose?.measurements ?? hint, seconds: time,
-                                 closeup:pose == nil ? nil : cropped, closeupBounds:bounds)
+                                 closeup:closeup, closeupBounds:bounds)
     }
 
     private static func scaled(_ source: CGImage, scale: Double) -> CGImage? {
@@ -402,8 +437,26 @@ actor TechniqueReader {
         return context.makeImage()
     }
 
+    /// Decode once. The presentation time, crop and identity box must refer to
+    /// the same source frame even on a variable-frame-rate recording.
+    func actionFrame(time: Double, track: ReviewTrack, reference: Bool) async throws -> TechniqueFrame? {
+        let frame = try await generator.image(at: ShiftDetector.frameTime(time))
+        try Task.checkCancellation()
+        let actual = frame.actualTime.seconds
+        guard let rect = track.rect(at: actual), track.foot(at: actual) != nil else { return nil }
+        let size = CGSize(width: frame.image.width, height: frame.image.height)
+        let crop = TechniqueSelection.tracked(rect).actionCrop(in: size)
+        guard !crop.isEmpty, let image = frame.image.cropping(to: crop) else { return nil }
+        let target = CGRect(x: (rect.minX*size.width - crop.minX) / crop.width,
+                            y: (rect.minY*size.height - crop.minY) / crop.height,
+                            width: rect.width*size.width / crop.width,
+                            height: rect.height*size.height / crop.height)
+        return TechniqueFrame(seconds:actual, target:target, reference:reference,
+                              jpeg:try Self.encoded(image, magnification:6))
+    }
+
     func jpeg(time: Double, selection: TechniqueSelection? = nil) async throws -> Data {
-        let frame = try await generator.image(at: CMTime(seconds: time, preferredTimescale: 60000)).image
+        let frame = try await generator.image(at: ShiftDetector.frameTime(time)).image
         try Task.checkCancellation()
         let size = CGSize(width: frame.width, height: frame.height)
         let source: CGImage
@@ -411,7 +464,11 @@ actor TechniqueReader {
             guard let crop = frame.cropping(to: selection.crop(in: size)) else { throw TechniqueFailure.noFrame }
             source = crop
         } else { source = frame }
-        let scale = min(selection == nil ? 1 : 6, 960.0 / Double(max(source.width, source.height)))
+        return try Self.encoded(source, magnification: selection == nil ? 1 : 6)
+    }
+
+    private static func encoded(_ source: CGImage, magnification: Double) throws -> Data {
+        let scale = min(magnification, 960.0 / Double(max(source.width, source.height)))
         let data = NSMutableData()
         guard let resized = Self.scaled(source, scale: scale),
               let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)

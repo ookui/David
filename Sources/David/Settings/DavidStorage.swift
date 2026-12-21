@@ -148,9 +148,13 @@ enum LibraryMedia {
                         copy.technique.externalPath = file.path
                         if copy.technique.referenceID == "local:" + path { copy.technique.referenceID = "local:" + file.path }
                     }
-                    if (clip.status == .kept || clip.analysis != nil), AnalysisMedia.eligible(game,clip) {
+                    // Previously saved cuts may be the only copies left after
+                    // moving the original to Trash, even without player boxes.
+                    let preserve = !game.demo && clip.status != .excluded && clip.analysis != nil
+                    if preserve || (clip.status == .kept && AnalysisMedia.eligible(game,clip)) {
                         let n = completed
-                        let media = try await AnalysisMedia.ensure(game:game,clip:clip,folder:excerpts,blurFaces:blurFaces) {
+                        let media = try await AnalysisMedia.ensure(game:game,clip:clip,folder:excerpts,
+                                                                  blurFaces:blurFaces, preservingSource:preserve) {
                             progress((Double(n) + $0) / Double(total))
                         }
                         if media.url != clip.analysis?.url { created.append(media.url) }

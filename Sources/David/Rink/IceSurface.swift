@@ -228,6 +228,8 @@ struct IceSurface: View {
     var advice: TacticalAdvice? = nil
     var lastKnown: CGPoint? = nil
     var stage: ReviewStage? = nil
+    var showTeammateLinks = false
+    @RinkState private var previousFormation: [UUID] = []
     @RinkState private var drag: [CGPoint] = []
     @RinkState private var moving: RinkToken?
     @RinkState private var active = false
@@ -246,6 +248,12 @@ struct IceSurface: View {
             // This hint is deliberately absent from placements, trails and hit tests.
             let ghost = !proposed && calibration == nil && !placements.contains(where: { $0.token.role == .focus })
                 ? lastKnown.map(layout.display) : nil
+            let formation = showTeammateLinks && !proposed && calibration == nil
+                ? TeammateLinks(placements:placements, bounds:layout.frame, previous:previousFormation) { item in
+                    let p = moving?.id == item.token.id ? drag.last : item.sample.point
+                    guard let p, RinkBoard.onSurface(p) else { return nil }
+                    return layout.display(p)
+                } : nil
             Canvas { context, _ in
                 layout.paintInLayer(&context)
                 context.clip(to:Path(layout.frame.insetBy(dx:-11,dy:-11)))
@@ -259,6 +267,11 @@ struct IceSurface: View {
                         context.draw(Text("\(idx + 1)").font(.system(size:11,weight:.bold)).foregroundStyle(.white),at:a)
                     }
                 } else {
+                    if let formation {
+                        var layer = context
+                        layer.clip(to:layout.contour)
+                        formation.draw(in:&layer, bounds:layout.frame, video:false)
+                    }
                     if routes == .all {
                         for arrow in play.arrows where time >= arrow.time && (proposed || time - arrow.time < 4) {
                             drawArrow(arrow, layout, &context)
@@ -291,6 +304,7 @@ struct IceSurface: View {
                     }
                 }
             }
+            .onChange(of:formation?.order ?? [], initial:true) { _, order in previousFormation = order }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance:0)
                 .onChanged { g in

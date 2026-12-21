@@ -1,6 +1,6 @@
 import Foundation
 
-/// One source of truth for the body crop, the marker and the skate trail.
+/// One source of truth for the body crop, the marker and the sampled frames.
 /// A tap saved by older versions must not override a selected player's track.
 struct TechniqueSubject {
     let review: ReviewTrack
@@ -81,5 +81,71 @@ struct TechniqueSummary {
 
     var bestTime: Double? {
         poses.max { ($0.pose?.points.count ?? 0) < ($1.pose?.points.count ?? 0) }?.seconds
+    }
+}
+
+/// A frame used only for the current assessment. Store its timestamp, never
+/// a copy of the child's image, with the eventual verdict.
+struct TechniqueFrame: Sendable {
+    let seconds: Double
+    let target: CGRect
+    let reference: Bool
+    let jpeg: Data
+
+    func caption(_ number: Int) -> String {
+        let box = [target.minX, target.minY, target.maxX, target.maxY]
+            .map { String(Int(($0 * 100).rounded())) }.joined(separator: ",")
+        return "图\(number) · \(reference ? "对照" : "本人") · \(TechniqueMath.clock(seconds)) · 身体框 [\(box)]"
+    }
+}
+
+extension TechniqueSubject {
+    /// Do not combine different appearances of the player into one stride.
+    /// The broader playback interpolation across two readable numbers is
+    /// insufficient for judging a wrist or weight-transfer movement.
+    func movementWindow(at time: Double, in range: ClosedRange<Double>) -> ClosedRange<Double>? {
+        guard range.contains(time), review.foot(at: time) != nil else { return nil }
+        let samples = review.skateObservations(in: range)
+        guard let nearest = samples.indices.min(by: {
+            abs(samples[$0].time - time) < abs(samples[$1].time - time)
+        }), abs(samples[nearest].time - time) <= 0.076 else { return nil }
+        func joined(_ i: Int) -> Bool {
+            samples[i].breakBefore != true && samples[i].time - samples[i-1].time <= 0.145001
+        }
+        var a = nearest, b = nearest
+        while a > 0 && joined(a) { a -= 1 }
+        while b + 1 < samples.count && joined(b + 1) { b += 1 }
+        let low = min(time, max(time - 1.2, samples[a].time))
+        let high = max(time, min(time + 1.2, samples[b].time))
+        guard high - low >= 0.20 else { return nil }
+        return low...high
+    }
+
+    static func frameTimes(around time: Double, in range: ClosedRange<Double>, reference: Bool) -> [Double] {
+        let steps = reference ? [0.6] : [0.12, 0.3, 0.55, 0.85, 1.2]
+        var times = [time]
+        for step in steps {
+            for instant in [max(range.lowerBound, time-step), min(range.upperBound, time+step)] {
+                if !times.contains(where:{abs($0-instant) < 0.045}) { times.append(instant) }
+            }
+        }
+        return times.sorted()
+    }
+}
+
+enum TechniqueObservation {
+    static func at(in moments: [Moment], selected: UUID?, time: Double) -> Int? {
+        let exact = moments.indices.filter {
+            moments[$0].topic.kind == .technique && abs(moments[$0].time-time) < 0.05
+        }
+        return exact.first { moments[$0].id == selected } ?? exact.min {
+            abs(moments[$0].time-time) < abs(moments[$1].time-time)
+        }
+    }
+
+    static func active(in moments: [Moment], selected: UUID?, at time: Double) -> Int? {
+        if let selected, let i = moments.firstIndex(where: { $0.id == selected && $0.topic.kind == .technique }),
+           abs(moments[i].time - time) <= 1.25 { return i }
+        return at(in:moments, selected:selected, time:time)
     }
 }

@@ -173,3 +173,69 @@ extension TechniqueTests {
         #expect(!summary.text.contains("右膝角中位数"))
     }
 }
+
+extension TechniqueTests {
+    @Test func keepThePausedFrameAndNeverCrossATrackingBreak() throws {
+        let rect = CGRect(x:0.43, y:0.40, width:0.03, height:0.12)
+        let boxes = (0...40).map { n in
+            PlayerBox(time:Double(n)/10, rect:rect, breakBefore:n == 20)
+        }
+        let subject = TechniqueSubject(boxes:boxes,manual:nil)
+        let before = try #require(subject.movementWindow(at:1.7,in:0...4))
+        let after = try #require(subject.movementWindow(at:2.3,in:0...4))
+        #expect(before.upperBound == 1.9 && after.lowerBound == 2.0)
+        let samples = TechniqueSubject.frameTimes(around:2.3,in:after,reference:false)
+        #expect(samples.contains(2.3) && samples.count <= 11)
+        #expect(samples.allSatisfy { after.contains($0) })
+        #expect(samples == samples.sorted())
+        let broken = TechniqueSubject(boxes:[PlayerBox(time:1, rect:rect, numberSeen:true),
+            PlayerBox(time:1.8, rect:rect, numberSeen:true)],manual:nil)
+        #expect(broken.movementWindow(at:1.4,in:0...3) == nil)
+    }
+
+    @Test func actionCropKeepsStickAndBothSkatesInView() {
+        let size = CGSize(width:1920,height:1080)
+        let box = CGRect(x:0.475,y:0.45,width:0.05,height:0.16)
+        let body = TechniqueSelection.tracked(box)
+        let detail = body.actionCrop(in:size)
+        #expect(detail.width > body.crop(in:size).width)
+        #expect(detail.contains(CGPoint(x:box.midX*size.width+0.9*box.height*size.height,
+                                        y:box.maxY*size.height+0.12*box.height*size.height)))
+        let edge = TechniqueSelection.tracked(CGRect(x:0.94,y:0.83,width:0.05,height:0.16))
+        #expect(CGRect(origin:.zero,size:size).contains(edge.actionCrop(in:size)))
+    }
+
+    @Test func writeOnlyTheCurrentTechnicalMomentAndKeepTheCardDuringReplay() {
+        let old = Moment(time:2,topic:.posture)
+        let decision = Moment(time:2.75,topic:.support)
+        let moments = [old,decision]
+        #expect(TechniqueObservation.active(in:moments,selected:old.id,at:2.75) == 0)
+        #expect(TechniqueObservation.at(in:moments,selected:old.id,time:2.75) == nil)
+        #expect(TechniqueObservation.active(in:moments,selected:decision.id,at:2.75) == nil)
+        #expect(TechniqueObservation.at(in:moments,selected:nil,time:2.01) == 0)
+        #expect(TechniqueObservation.active(in:moments,selected:old.id,at:8) == nil)
+    }
+
+    @Test func requireOwnFramesForMotionAndRejectTacticalResponses() throws {
+        let reply = """
+        {"summary":"换脚时容易站起","items":[
+          {"item":"身体协调","rating":"需要改进","comment":"换脚时髋部抬高","cue":"换脚时保持屈膝","frames":[2,3]},
+          {"item":"控球技术","rating":"看不清","comment":"冰球被挡住","checks":[{"n":1,"result":"不对"}]},
+          {"item":"滑行姿态","rating":"基本到位","comment":"收脚能回到髋下","frames":[1,2]}],
+          "priority":"换脚时保持屈膝","drill":"慢速连续换脚","check":"看换脚时头肩起伏"}
+        """
+        let times = [12.0,12.2,12.3]
+        let result = try TechniqueCoach.parse(reply,model:"test",targetTimes:times)
+        #expect(result.items.compactMap(\.focus) == TechniqueFocus.core)
+        #expect(result.items[1].evidence == [12.2,12.3])
+        #expect(result.items[1].cue == "换脚时保持屈膝")
+        #expect(result.items[2].evidence == nil && result.items[2].checks.isEmpty)
+        let copy = try JSONDecoder().decode(TechniqueAssessment.self,from:JSONEncoder().encode(result))
+        #expect(copy == result)
+        for invalid in [reply.replacingOccurrences(of:"[2,3]",with:"[2,4]"),
+                        reply.replacingOccurrences(of:"[2,3]",with:"[1,1]"),
+                        reply.replacingOccurrences(of:"换脚时髋部抬高",with:"守转攻跑位太靠前")] {
+            #expect(throws:LocalError.self) { try TechniqueCoach.parse(invalid,model:"test",targetTimes:times) }
+        }
+    }
+}

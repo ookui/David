@@ -74,7 +74,7 @@ struct TacticalMoments: View {
             Button { store.ask(game,clip,time:current.time,moment:current.id) } label: {
                 Label("就这一刻问 AI",systemImage:"sparkles")
             }
-            ForEach(clip.notes.filter { $0.moment == current.id }) { note in
+            ForEach(clip.tacticalNotes.filter { $0.moment == current.id }) { note in
                 VStack(alignment:.leading,spacing:3) {
                     Text("\(note.module) · \(note.model)").font(.caption2).foregroundStyle(.secondary)
                     Text(note.reply).font(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)

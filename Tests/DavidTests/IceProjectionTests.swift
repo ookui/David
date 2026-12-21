@@ -80,22 +80,37 @@ struct IceProjectionTests {
             hero.insert(RinkSample(time:time,point:CGPoint(x:0.12+time*0.02,y:0.60-time*0.01),
                                    knownNumber:true,detected:true))
         }
-        let play = RinkPlay(tokens:[hero])
-        let setup = IceTimeline(board:RinkBoard(area:.left),depth:depth)
+        var mate = RinkToken(role:.teammate)
+        mate.samples = hero.samples.map { s in
+            var v = s
+            v.point?.x -= 0.045
+            return v
+        }
+        let play = RinkPlay(tokens:[hero,mate])
+        let square = [CGPoint.zero, CGPoint(x:1,y:0), CGPoint(x:1,y:1),CGPoint(x:0,y:1)]
+        let registration = RinkRegistration(time:0,image:square,ice:square,fixed:true)
+        let setup = IceTimeline(board:RinkBoard(calibrations:[registration]),depth:depth)
         func review(_ prefs: ReviewSettings?) -> StageReport {
             StageReport.prepare(play:play,start:0,end:4,number:"88",timeline:setup,settings:prefs,demo:false)
         }
-        let report = review(nil)
+        var prefs = review(nil).settings
+        #expect(review(nil).stages.allSatisfy { $0.options.isEmpty })
+        prefs.direction = .right
+        prefs.possessions[1] = .gained
+        prefs.tasks = [1:.support]
+        let report = review(prefs)
         let first = try #require(report.stages.first)
-        #expect(!first.options.isEmpty)
+        #expect(first.isFilm && first.options.isEmpty)
         #expect(report.current(at:first.start)?.id == first.id)
         var settings = report.settings
-        let decision = StageVerdict(id:first.id,choice:0,reason:"拉开",comparison:"留出传球角度",cue:"先看身后")
-        settings.response = StageResponse(key:report.key,model:"test",decisions:[decision])
+        let feet = try #require(first.actual.first)
+        let action = TacticalAction(time:first.start,label:"接应",video:[feet,CGPoint(x:0.20,y:0.50)],ice:[])
+        let phase = FilmPhase(start:first.start,end:first.end,state:.gained,title:"守转攻",summary:"拉开接应",actions:[action])
+        settings.film = TacticalFilm(key:report.key,model:"test",phases:[phase])
         let restored = review(settings)
-        #expect(restored.decision(first) == decision)
-        settings.direction = .right
-        #expect(review(settings).decision(first) == nil)
+        #expect(restored.stages.first?.actions == [action])
+        settings.direction = .left
+        #expect(review(settings).settings.film == nil)
         settings.possessions[first.id] = .home
         #expect(review(settings).settings.possessions[first.id] == .home)
         #expect(settings.resolved(for:[]).possessions.isEmpty)

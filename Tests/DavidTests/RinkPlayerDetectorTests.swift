@@ -76,6 +76,13 @@ struct RinkPlayerDetectorTests {
         #expect(try JSONDecoder().decode([RinkToken].self, from: archived) == players)
     }
 
+    @Test func conflictingShirtAndRefereeEvidenceCannotCreateATeammate() {
+        var linker = RinkPlayerDetector.Linker()
+        linker.add([person(0.3,role:.referee)],time:0)
+        linker.add([person(0.3)],time:0.25)
+        #expect(linker.tokens().map(\.role) == [.unknown])
+    }
+
     @Test func cameraCutEndsPriorIdentities() throws {
         var linker = RinkPlayerDetector.Linker()
         for i in 0...3 {

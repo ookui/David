@@ -220,7 +220,7 @@ struct ReviewPlayer: View {
     private var toolOptions: some View {
         HStack(spacing: 9) {
             if tool == .select {
-                Text("拖框选中全身，校准后可同步白板。点按球衣仅追踪上身。").font(.callout)
+                Text("点击球衣选中球员，或拖框圈住全身。系统会向前、向后追踪。").font(.callout)
             } else {
                 toolButton("pencil.tip", "自由画线", title: "画笔", selected: tool == .pen) { switchTool(.pen) }
                 toolButton("arrow.up.right", "画箭头", title: "箭头", selected: tool == .arrow) { switchTool(.arrow) }
@@ -292,7 +292,7 @@ struct ReviewPlayer: View {
                 toolButton(markerVisible ? "person.crop.circle.badge.checkmark" : "person.crop.circle",
                            markerVisible ? "隐藏头顶号码和脚下圆圈" : "显示头顶号码和脚下圆圈", selected: markerVisible) { markerVisible.toggle() }
             }
-            toolButton("viewfinder", "框选球员并追踪  S", title: "框选", selected: tool == .select) {
+            toolButton("viewfinder", "点选或框选球员并追踪  S", title: "框选", selected: tool == .select) {
                 switchTool(tool == .select ? .playback : .select)
             }
             toolButton("pencil.tip", "在暂停画面画线或箭头  D", title: "画线", selected: tool == .pen || tool == .arrow) {

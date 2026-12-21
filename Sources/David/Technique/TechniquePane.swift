@@ -7,7 +7,7 @@ struct TechniquePane: View {
     let elapsed: Double
     let playing: Bool
     let joints: Bool
-    let trail: Bool
+    let detail: Bool
     let measurement: TechniqueAngle?
     var onTarget: (CGPoint?) -> Void
     var onMeasure: (TechniqueAngle?) -> Void
@@ -47,7 +47,10 @@ struct TechniquePane: View {
         if lane.selection(at: time) == nil {
             return track.boxes.isEmpty ? "请点按目标球员髋部" : "此帧没有可靠定位，暂停显示"
         }
-        return playing ? "跟随所选球员" : (snapshot == nil ? "读取画面…" : "已定位目标")
+        if playing { return "跟随所选球员" }
+        if (detail || joints) && snapshot == nil { return "读取动作画面…" }
+        if joints && snapshot?.pose == nil { return "关节不清，已隐藏骨架" }
+        return "已定位目标"
     }
 
     var body: some View {
@@ -139,15 +142,15 @@ struct TechniquePane: View {
     // Place the detail on the side opposite the skater. A frame change
     // invalidates the entire inset until a matching pose has arrived.
     private func closeupFrame(_ sample: TechniqueSnapshot?, in frame: CGRect) -> CGRect? {
-        guard joints, !playing, displayedAngle == nil,
-              let sample, let pose = sample.pose, let image = sample.closeup,
-              let bounds = sample.closeupBounds, !bounds.isEmpty, bounds.contains(pose.center)
+        guard detail, !playing, displayedAngle == nil,
+              let sample, let image = sample.closeup, let center = track.rect(at: time)?.midX,
+              let bounds = sample.closeupBounds, !bounds.isEmpty
         else { return nil }
         let aspect = CGFloat(image.width) / CGFloat(image.height)
-        let width = min(frame.width * 0.29, frame.height * 0.62 * aspect)
+        let width = min(frame.width * 0.38, frame.height * 0.58 * aspect)
         let height = width / aspect
-        guard height > bounds.height * frame.height, width >= 44 else { return nil }
-        let x = pose.center.x < 0.5 ? frame.maxX - width - 10 : frame.minX + 10
+        guard height > bounds.height * frame.height * 1.15, width >= 96 else { return nil }
+        let x = center < 0.5 ? frame.maxX - width - 10 : frame.minX + 10
         return CGRect(x: x, y: frame.minY + 10, width: width, height: height)
     }
 
@@ -163,12 +166,6 @@ struct TechniquePane: View {
                 context.stroke(path, with: .color(.black.opacity(0.6)), lineWidth: width + 2)
                 context.stroke(path, with: .color(tint), lineWidth: width)
             }
-            if trail {
-                let trace = track.trail(at: time, duration: 2)
-                var path = Path()
-                path.addLines(trace.map { local($0) })
-                outline(path, width: 2.5)
-            }
             func drawPose(_ pose: TechniquePose, map: (CGPoint) -> CGPoint) {
                 var skeleton = Path()
                 for (a, b) in TechniquePose.bones {
@@ -182,17 +179,21 @@ struct TechniquePane: View {
                     context.fill(dot(map(point), size: 3.8), with: .color(.white))
                 }
             }
-            if joints, let sample = snapshot, let pose = sample.pose {
-                drawPose(pose, map: local)
-                if let rect = closeupFrame(sample, in: frame),
-                   let image = sample.closeup, let bounds = sample.closeupBounds {
-                    context.draw(Image(decorative: image, scale: 1), in: rect)
+            if joints, let pose = snapshot?.pose { drawPose(pose, map: local) }
+            if let sample = snapshot, let rect = closeupFrame(sample, in: frame),
+               let image = sample.closeup, let bounds = sample.closeupBounds {
+                context.draw(Image(decorative: image, scale: 1), in: rect)
+                if joints, let pose = sample.pose {
                     drawPose(pose) { point in
                         CGPoint(x: rect.minX + (point.x - bounds.minX) * rect.width / bounds.width,
                                 y: rect.minY + (point.y - bounds.minY) * rect.height / bounds.height)
                     }
-                    outline(Path(rect), width: 1.5)
                 }
+                outline(Path(rect), width: 1.5)
+                let label = CGRect(x:rect.minX, y:rect.maxY, width:67, height:20)
+                context.fill(Path(label),with:.color(.black.opacity(0.78)))
+                context.draw(Text(right ? "对照特写" : "本人特写").font(.caption.bold()).foregroundColor(.white),
+                             at:CGPoint(x:label.midX,y:label.midY))
             }
             if case .manual(let point) = lane.selection(at: time) { outline(dot(local(point), size: 20), width: 2) }
             if let measurement = displayedAngle {

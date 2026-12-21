@@ -45,6 +45,8 @@ final class LibraryStore: ObservableObject {
     private var lastSaved: Data?
     private var loadingLibrary = false
     private var revision: UInt64 = 0
+    private var fusionQueue = [UUID]()
+    private var checkedPairs = [UUID: ShiftPair]()
     private var exportQueue: [(UUID, UUID)] = []
     @Published var archive = Archive() {
         didSet {
@@ -54,6 +56,7 @@ final class LibraryStore: ObservableObject {
     }
     @Published var matchID: UUID?
     @Published var movieID: UUID?
+    @Published private(set) var fullScanSources = Set<UUID>()
     @Published var clipID: UUID?
     /// The moment selected in the clip notes. Opening a moment from the growth
     /// record also seeks the player to it.
@@ -72,10 +75,12 @@ final class LibraryStore: ObservableObject {
     @Published var progress = 0.0
     @Published var busy: String?
     @Published var notice: String?
+    private var pendingSelections = [() -> Void]()
+    var hasQueuedSelection: Bool { !pendingSelections.isEmpty }
     struct TrackUndo {
-        let boxes: [PlayerBox]
-        let modified: Bool
-        let decision: Double?
+        let originals: [Highlight]
+        let applied: Highlight
+        let references: [UUID: TechniqueRecord]
     }
     @Published var undoBoxes: [UUID: TrackUndo] = [:]
     @Published var readFailure: String?
@@ -173,7 +178,11 @@ final class LibraryStore: ObservableObject {
         dirty = false
         archive = fresh
         exportQueue = []
+        fusionQueue = []
+        checkedPairs = [:]
+        fullScanSources = []
         undoBoxes = [:]
+        pendingSelections = []
         section = .library
         matchID = nil
         movieID = nil
@@ -217,7 +226,7 @@ final class LibraryStore: ObservableObject {
         saveTimer?.cancel()
         saveTimer = Just(()).delay(for:.milliseconds(380),scheduler:RunLoop.main).sink { [weak self] _ in self?.save() }
     }
-    private func saveChanges() throws {
+    func saveChanges() throws {
         guard readFailure == nil, dirty else { return }
         lastSaved = try archive.save(at: file, replacing: lastSaved)
         dirty = false
@@ -249,15 +258,21 @@ final class LibraryStore: ObservableObject {
         if let i = archive.matches.firstIndex(where: { $0.id == id }) { block(&archive.matches[i]) }
     }
     func edit(_ id: UUID, _ clipID: UUID, _ block: (inout Highlight) -> Void) {
-        var changed = false
+        var changed = false, confirmed = false
         update(id) { game in
             guard let i = game.clips.firstIndex(where: { $0.id == clipID }) else { return }
             let old = game.clips[i]
             block(&game.clips[i])
+            if old.status != game.clips[i].status {
+                game.clips[i].reviewedFrom = nil
+                game.clips[i].reviewedThrough = nil
+            }
             let clip = game.clips[i]
+            confirmed = clip.status == .kept && (old.status != .kept || old.reviewedThrough != clip.reviewedThrough || old.reviewedFrom != clip.reviewedFrom)
             changed = preferences.saveOnConfirm && clip.status == .kept && (old.status != clip.status ||
                 old.start != clip.start || old.end != clip.end || (old.boxes != clip.boxes && clip.analysis == nil))
         }
+        if confirmed { requestFusion(id) }
         if changed { enqueueExport(id, clips:[clipID]) }
     }
     func choose(_ match: Match, clip: Highlight? = nil) {
@@ -427,7 +442,10 @@ final class LibraryStore: ObservableObject {
             guard abs(source.duration - movie.duration) < 0.25 else { throw LocalError("录像时长不符，请选择原来的录像，以免标记错位。") }
             try Task.checkCancellation()
             self.update(match.id) { g in
-                if let i = g.movies.firstIndex(where: { $0.id == movie.id }) { g.movies[i].url = url }
+                if let i = g.movies.firstIndex(where: { $0.id == movie.id }) {
+                    g.movies[i].url = url
+                    g.movies[i].removed = nil
+                }
             }
             self.notice = "已重新关联原片"
         }
@@ -449,7 +467,7 @@ final class LibraryStore: ObservableObject {
                 self.job = nil
                 self.operation = nil
                 self.save()
-                if Task.isCancelled { self.exportQueue = [] }
+                if Task.isCancelled { self.exportQueue = []; self.fusionQueue = []; self.pendingSelections = [] }
                 else { self.beginQueuedExport() }
             }
             do { try await work(callback) }
@@ -457,38 +475,134 @@ final class LibraryStore: ObservableObject {
             if Task.isCancelled { self.notice = "已取消\(label)" }
         }
     }
-    func scan(_ game: Match, movies: [MovieSource], interval: Double?, pad: Double) {
-        run("识别 \(game.number) 号 · \(movies.count) 段录像") { progress in
-            var count = 0, refreshed = 0
-            for (index,movie) in movies.enumerated() {
+    func scan(_ game: Match, movies: [MovieSource], interval: Double?, pad: Double, mode: SourceScanMode = .resume) {
+        guard busy == nil, let match = archive.matches.first(where: { $0.id == game.id }) else { return }
+        let work = movies.compactMap { match.source($0.id) }.filter { $0.removed != true && mode.start(in: match, for: $0) < $0.duration }
+        guard !work.isEmpty else { notice = "所选录像已核验至片尾。"; return }
+        run("识别 \(match.number) 号 · \(work.count) 段录像") { progress in
+            var count = 0, refreshed = 0, rejected = 0
+            var updated = Set<UUID>()
+            for (index,movie) in work.enumerated() {
+                try Task.checkCancellation()
+                guard let live = self.archive.matches.first(where: { $0.id == match.id }) else { return }
+                let start = mode.start(in: live, for: movie)
+                if start >= movie.duration { continue }
+                self.busy = "\(movie.label) · 从 \(clock(start)) 识别 \(match.number) 号"
                 var alternatives = [[PlayerBox]]()
-                let results = try await ShiftDetector.scan(url: movie.url, number: game.number, color: game.color, interval: interval ?? movie.preferredInterval, padding: pad, seed:nil, candidatesFound:{ alternatives = $0 }) { fraction in
-                    progress((Double(index) + fraction) / Double(movies.count))
+                let results = try await ShiftDetector.scan(url: movie.url, number: match.number,
+                    color: match.color, interval: interval ?? movie.preferredInterval, padding: pad,
+                    from: start, continuation: live.continuation(for: movie, at: start),
+                    profile: try await live.kitProfile(), candidatesFound: { alternatives = $0 }) { fraction in
+                    progress((Double(index) + fraction) / Double(work.count))
                 }
                 try Task.checkCancellation()
-                var created = [UUID]()
-                self.update(game.id) { g in
-                    if let i = g.movies.firstIndex(where: { $0.id == movie.id }) { g.movies[i].scanned = true; g.movies[i].candidateFrames = alternatives }
-                    let changes = g.applyDetections(results, for: movie.id)
-                    count += changes.added
-                    refreshed += changes.refreshed
-                    created = g.clips.suffix(changes.added).map(\.id)
+                let previous = mode == .full ? [:] : live.unreviewedAnchors(for: movie.id, from: start)
+                var officials = [PlayerBox]()
+                if !previous.isEmpty {
+                    let asset = try await AnalysisMedia.asset(movie.url)
+                    officials = try await ShiftDetector.officials(in: asset, among: previous.values.flatMap { $0 })
                 }
-                self.enqueueExport(game.id, clips: created)
+                try Task.checkCancellation()
+                let references = Set(self.archive.matches.flatMap(\.clips).compactMap {
+                    $0.technique.referenceID.flatMap(UUID.init(uuidString:))
+                })
+                guard let current = self.archive.matches.first(where: { $0.id == match.id }),
+                      current.source(movie.id)?.url == movie.url, current.number == match.number,
+                      current.color == match.color else {
+                    throw LocalError("识别期间录像或球员信息发生了变化，已保留现有片段。")
+                }
+                var removed = Set<UUID>()
+                var changes = Match.DetectionChanges()
+                self.update(match.id) { g in
+                    guard let i = g.movies.firstIndex(where: { $0.id == movie.id }) else { return }
+                    // Review decisions made during a long scan also take precedence.
+                    let lower = max(start, mode.start(in: g, for: movie))
+                    g.movies[i].scanned = true
+                    g.movies[i].candidateFrames = alternatives.filter { ($0.first?.time ?? -1) >= lower }
+                    if mode == .full {
+                        (changes, removed) = g.applyFullRescan(results, for: movie, preserving: references)
+                    } else {
+                        removed = g.discardOfficials(officials, for: movie.id, from: lower, preserving: references)
+                        changes = g.applyDetections(results, for: movie.id, from: lower)
+                    }
+                }
+                if mode == .full {
+                    self.fullScanSources.insert(movie.id)
+                } else {
+                    self.fullScanSources.remove(movie.id)
+                    rejected += removed.count
+                }
+                for id in removed { self.undoBoxes[id] = nil }
+                if let id = self.clipID, removed.contains(id) {
+                    self.clipID = nil
+                    self.section = .source
+                }
+                count += changes.added
+                refreshed += changes.refreshed
+                updated.formUnion(changes.changed)
+                self.reconcile(changes.absorbed)
+                for id in changes.changed { self.undoBoxes[id] = nil }
+                if mode == .resume { self.requestFusion(match.id) }
+                self.enqueueExport(match.id, clips: changes.changed)
             }
-            if count + refreshed > 0, game.id == self.matchID, let g = self.current,
-               let pending = g.timeline.first(where: { c in c.status == .pending && movies.contains { $0.id == c.sourceID } }) {
+            if match.id == self.matchID, let g = self.current,
+               let pending = g.timeline.first(where: { updated.contains($0.id) && $0.status == .pending }) {
                 self.open(g, pending)
             }
-            self.notice = count + refreshed > 0
+            if mode == .full {
+                self.notice = "已从头识别整段录像，找到 \(count) 个待核验片段。已保留核验结果、手工选点和笔记。"
+                return
+            }
+            let summary = !updated.isEmpty
                 ? "已更新 \(refreshed) 段轨迹，新增 \(count) 个待核验片段。已保留人工修正和笔记。"
-                : "没有可更新的自动片段。可查看同色候选，或暂停后在原片中框选球员。"
+                : "本次没有找到新的背号。可查看同色候选，或暂停后在原片中框选球员。"
+            self.notice = rejected > 0 ? "已排除 \(rejected) 个误标裁判的旧候选。" + summary : summary
         }
     }
+
+    private func reconcile(_ joined: [UUID: UUID], starts: [UUID: Double] = [:]) {
+        guard !joined.isEmpty else { return }
+        if let id = clipID, let replacement = joined[id] { clipID = replacement }
+        for old in joined.keys { undoBoxes[old] = nil }
+        for j in archive.matches.indices {
+            for k in archive.matches[j].clips.indices {
+                guard let reference = archive.matches[j].clips[k].technique.referenceID,
+                      let old = UUID(uuidString: reference), let new = joined[old] else { continue }
+                if let oldOrigin = starts[old], let newOrigin = starts[new] {
+                    archive.matches[j].clips[k].technique.rightOffset += oldOrigin - newOrigin
+                }
+                archive.matches[j].clips[k].technique.referenceID = new.uuidString
+            }
+        }
+    }
+
+    func extend(_ game: Match, clip: Highlight, earlier: Bool) {
+        guard busy == nil, let current = archive.matches.first(where: { $0.id == game.id }),
+              let old = current.clips.first(where: { $0.id == clip.id }),
+              let movie = current.playbackSource(old) else { return }
+        let lower = current.source(movie.id)?.url == movie.url ? 0 : (old.analysis?.start ?? old.start)
+        let start = earlier ? max(lower, old.start - 5) : old.start
+        let end = earlier ? old.end : min(movie.duration, old.end + 5)
+        guard start < old.start || end > old.end else { return }
+        run(earlier ? "向前延长并追踪球员" : "向后延长并追踪球员") { progress in
+            let profile = try await current.kitProfile()
+            let boxes = try await ShiftDetector.extend(url: movie.url, clip: old, to: start...end,
+                number: current.number, color: current.color, profile: profile, progress: progress)
+            let added = earlier ? start...old.start : old.end...end
+            let joined = try await self.applyTrack(game: current, movie: movie, original: old, window: old,
+                boxes: boxes, bounds: start...end, refreshed: added, profile: profile)
+            let extra = boxes.filter { $0.time >= start && $0.time <= end && ($0.time < old.start || $0.time > old.end) }
+            self.notice = extra.isEmpty ? "已延长片段，新增画面没有可靠定位。可暂停后框选球员。"
+                : "已延长片段，新增画面中有 \(extra.count) 个定位点。"
+            if joined > 0 { self.notice = "已延长并合并 \(joined) 个相邻片段。" }
+        }
+    }
+
     /// The clip that already covers a moment in the source, preferring the open one.
-    func covering(_ game: Match, _ movie: MovieSource, at time: Double) -> Highlight? {
+    func covering(_ game: Match, _ movie: MovieSource, at time: Double, forTracking: Bool = false) -> Highlight? {
         let candidates = game.clips.filter {
-            $0.sourceID == movie.id && $0.status != .excluded && ($0.start...$0.end).contains(time)
+            $0.sourceID == movie.id && $0.status != .excluded && (!forTracking || $0.allowsTrackedMerge) &&
+            ($0.start...$0.end).contains(time)
         }
         return candidates.first { $0.id == clipID } ?? candidates.min { $0.length < $1.length }
     }
@@ -502,11 +616,11 @@ final class LibraryStore: ObservableObject {
     }
     @discardableResult
     func addMoment(_ game: Match, _ clip: Highlight, at time: Double, topic: Topic? = nil) -> Moment {
-        if let existing = clip.moment(near: time, within: 0.3) {
+        let defaultTopic = topic ?? (game.goal.topic != .none ? game.goal.topic : clip.topics.last ?? .none)
+        if let existing = clip.moment(near: time, within: 0.3, technique:defaultTopic.kind == .technique) {
             open(game, clip, section.isClipPage ? section : (game.kind == .practice ? .review : .coach), moment: existing)
             return existing
         }
-        let defaultTopic = topic ?? (game.goal.topic != .none ? game.goal.topic : clip.topics.last ?? .none)
         let moment = Moment(time: min(clip.end, max(clip.start, time)), topic: defaultTopic)
         edit(game.id, clip.id) { c in
             c.moments.append(moment)
@@ -533,6 +647,7 @@ final class LibraryStore: ObservableObject {
         let b = min(movie.duration,bounds?.upperBound ?? time+margin)
         var new = Highlight(sourceID:movie.id, start:a, end:b, favorite:favorite)
         new.decision = time
+        new.independentCut = true
         new.analysis = excerpt
         new.ink = movie.strokes
         let available = game.clips.filter {
@@ -554,30 +669,210 @@ final class LibraryStore: ObservableObject {
         if favorite || bounds != nil { enqueueExport(game.id, clips: [new.id], explicit:true) }
         return new
     }
-    func track(_ game: Match, movie: MovieSource, clip: Highlight?, seed: PlayerBox) {
-        guard busy == nil else { return }
-        let c = clip ?? Highlight(sourceID: movie.id, start: max(0, seed.time-12),
-                                  end: min(movie.duration, seed.time+12))
-        run("向前后追踪球员") { progress in
-            let drawn = seed
-            let seed = await ShiftDetector.snap(drawn, url: movie.url)
-            let snapped = seed.rect != drawn.rect
-            let result = try await ShiftDetector.retrack(url: movie.url, seed: seed,
-                clip: c, color: game.color, progress: progress)
-            try Task.checkCancellation()
-            let target = clip ?? self.capture(game,movie,at:seed.time,margin:12)
-            self.undoBoxes[target.id] = TrackUndo(boxes: target.boxes, modified: target.modified, decision: target.decision)
-            self.edit(game.id,target.id) {
-                $0.boxes = result
-                $0.modified = true
-                if $0.decision == nil { $0.decision = seed.time }
+    func checkSavedTrack(_ game: Match, movie: MovieSource, clip: Highlight) async {
+        guard !game.demo, busy == nil, readFailure == nil, undoBoxes[clip.id] == nil,
+              let suspect = clip.suspectedSwitch, let asset = try? await AnalysisMedia.asset(movie.url) else { return }
+        let reader = ShiftDetector.kitReader(asset)
+        guard let a = await ShiftDetector.kit(at: suspect.anchor, reader: reader),
+              let b = await ShiftDetector.kit(at: suspect.later, reader: reader),
+              a.contradicts(b), !Task.isCancelled, matchID == game.id, clipID == clip.id,
+              self.clip?.boxes == clip.boxes, self.clip?.status == .kept, busy == nil else { return }
+        track(game, movie: movie, clip: clip, seed: suspect.anchor, automatic: true)
+    }
+
+    func track(_ game: Match, movie: MovieSource, clip: Highlight?, seed: PlayerBox,
+               confirm: Bool = false, automatic: Bool = false) {
+        if busy != nil {
+            guard !automatic else { return }
+            // Resolve IDs again after an export or another tracking job. The
+            // previous click may already have absorbed the selected clip.
+            let gameID = game.id, clipID = clip?.id
+            pendingSelections.append { [weak self] in
+                guard let self, let live = self.archive.matches.first(where: { $0.id == gameID }) else { return }
+                let owner = clipID.flatMap { id in live.clips.first { $0.id == id } }
+                    ?? self.covering(live, movie, at: seed.time, forTracking: true)
+                guard let source = owner.flatMap(live.playbackSource) ?? live.source(movie.id),
+                      source.url == movie.url, clipID == nil || owner != nil else { return }
+                self.track(live, movie: source, clip: clipID == nil ? nil : owner, seed: seed, confirm: confirm)
             }
-            if clip == nil { self.enqueueExport(game.id, clips: [target.id]) }
-            self.notice = result.count > 1
-                ? (snapped ? "框选已贴合到画面中的球员，" : "未在框内识别出完整球员，按原框追踪，") + "已更新 \(result.count) 个定位点。交叉或遮挡时，无法定位的画面会暂时隐藏标记。"
-                : "只定位到当前帧，请在背号更清楚的位置重新框选。"
+            notice = "已记录点选位置，当前任务完成后继续追踪。"
+            return
+        }
+        let existing = clip ?? covering(game, movie, at: seed.time, forTracking: true)
+        let limits = game.trackingBounds(for: movie, clip: existing, time: seed.time)
+        let expand = !automatic && existing?.independentCut != true && existing?.status != .excluded
+        let window = existing ?? Highlight(sourceID: movie.id, start: max(limits.lowerBound, seed.time - 12),
+                                            end: min(limits.upperBound, seed.time + 12), ink: movie.strokes)
+        run(automatic ? "发现旧轨迹换人，正在按已选球员修正" : "从选定位置向前、向后追踪球员") { progress in
+            let drawn = seed
+            let seed = confirm || drawn.numberSeen || (drawn.selected == true && !drawn.unresolvedClick)
+                ? drawn : try await ShiftDetector.snap(drawn, url: movie.url, color: game.color)
+            let profile = try await game.kitProfile()
+            let result = try await ShiftDetector.retrack(url: movie.url, seed: seed,
+                clip: window, color: game.color, number: game.number, followOutside: expand, searchLimits: limits,
+                profile: profile, progress: progress)
+            try Task.checkCancellation()
+            if automatic {
+                var repaired = window
+                repaired.boxes = result
+                guard repaired.suspectedSwitch == nil,
+                      window.boxes.filter({ $0.selected == true && !$0.unresolvedClick }).allSatisfy({ old in
+                          result.contains { $0.time == old.time && $0.rect == old.rect && $0.selected == true }
+                      }) else { return }
+            }
+            guard let first = result.first, let last = result.last else { throw ShiftDetector.SelectionError.noPlayer }
+            // The search window is not evidence of presence. Keep the original
+            // interval but add only time actually reached in the two passes.
+            let start = expand ? min(existing?.start ?? first.time, first.time) : window.start
+            let end = expand ? max(existing?.end ?? last.time, min(limits.upperBound, last.time + 1.0 / 12)) : window.end
+            guard end > start else { throw ShiftDetectionError.noFrames }
+            let joined = try await self.applyTrack(game: game, movie: movie, original: existing, window: window,
+                boxes: result, bounds: start...end, refreshed: first.time...last.time, profile: profile,
+                seed: seed, confirm: confirm, automatic: automatic)
+            if automatic {
+                self.notice = "已根据手选球员修正旧轨迹，可在“修正轨迹”中撤销。"
+                return
+            }
+            if clip == nil, let g = self.current, g.id == game.id, let target = g.clips.first(where: { $0.id == window.id }) {
+                self.open(g, target)
+                self.seek = seed.time
+            }
+            let final = self.archive.matches.first { $0.id == game.id }?.clips.first { $0.id == window.id }
+            let summary = joined > 0 ? "已合并 \(joined) 个相邻片段。" : ""
+            self.notice = (final?.boxes.count ?? result.count) > 1
+                ? "已从 \(clock(seed.time)) 向两端追踪。片段范围为 \(final?.range ?? window.range)。" + summary
+                : "只定位到当前帧，请在球员轮廓清楚的位置重新点选。"
         }
     }
+
+    /// Plan the whole splice on a copy so cancellation cannot delete a
+    /// neighbour, move a time origin or export a half-finished clip.
+    private func applyTrack(game: Match, movie: MovieSource, original: Highlight?, window: Highlight,
+                            boxes: [PlayerBox], bounds: ClosedRange<Double>, refreshed: ClosedRange<Double>,
+                            profile: SkaterKitProfile, seed: PlayerBox? = nil, confirm: Bool = false,
+                            automatic: Bool = false) async throws -> Int {
+        try Task.checkCancellation()
+        let changed = LocalError("追踪期间片段已改变，保留了最新的编辑。请重新点选。")
+        guard let live = archive.matches.first(where: { $0.id == game.id }),
+              live.number == game.number, live.color == game.color,
+              live.source(movie.id)?.url == game.source(movie.id)?.url else { throw changed }
+        let current = live.clips.first { $0.id == window.id }
+        guard current?.boxes == original?.boxes, current?.start == original?.start, current?.end == original?.end,
+              current?.independentCut == original?.independentCut, current?.status == original?.status else { throw changed }
+        var owner = current ?? window
+        if original == nil {
+            owner.start = bounds.lowerBound
+            owner.end = bounds.upperBound
+        } else {
+            owner.extendTrackedRange(bounds)
+        }
+        owner.boxes = boxes
+        owner.modified = true
+        if owner.decision == nil { owner.decision = seed?.time }
+        if confirm {
+            owner.status = .kept
+            owner.reviewedFrom = nil
+            owner.reviewedThrough = nil
+        }
+        var planned = live
+        planned.clips.removeAll { $0.id == owner.id }
+        planned.clips.append(owner)
+        var joined = [UUID: UUID]()
+        if !automatic && live.source(movie.id)?.url == movie.url {
+            joined = try await planned.connectTrackedClips(into: owner.id, movie: movie,
+                refreshed: seed == nil ? nil : refreshed, profile: profile)
+            if seed != nil {
+                let additions = try await planned.joinSupportedNeighbors(into: owner.id, movie: movie, profile: profile)
+                joined.merge(additions) { current, _ in current }
+            }
+        }
+        let originals = live.clips.filter { $0.id == owner.id || joined[$0.id] != nil }
+        if !joined.isEmpty, let merged = planned.clips.first(where: { $0.id == owner.id }) {
+            owner = merged
+            var seams = [refreshed.lowerBound, refreshed.upperBound]
+            for old in originals where old.id != owner.id {
+                seams += [old.start, old.end]
+                if let first = old.boxes.first, let last = old.boxes.last { seams += [first.time, last.time] }
+            }
+            owner.boxes = try await ShiftDetector.repairJoins(url: movie.url, positions: owner.boxes, seams: seams,
+                color: live.color, number: live.number, profile: profile)
+        }
+        try Task.checkCancellation()
+        guard let latest = archive.matches.first(where: { $0.id == game.id }),
+              latest.clips.filter({ $0.id == owner.id || joined[$0.id] != nil }) == originals,
+              latest.number == game.number, latest.color == game.color else { throw changed }
+        let starts = Dictionary(uniqueKeysWithValues: originals.map { ($0.id, $0.start) })
+        var references = [UUID: TechniqueRecord]()
+        update(game.id) { game in
+            game.clips.removeAll { joined[$0.id] != nil }
+            if let i = game.clips.firstIndex(where: { $0.id == owner.id }) { game.clips[i] = owner }
+            else { game.clips.append(owner) }
+        }
+        if let id = clipID, joined[id] != nil { clipID = owner.id }
+        for old in joined.keys { undoBoxes[old] = nil }
+        exportQueue.removeAll { joined[$0.1] != nil }
+        for j in archive.matches.indices {
+            for k in archive.matches[j].clips.indices {
+                let clip = archive.matches[j].clips[k]
+                guard let value = clip.technique.referenceID, let id = UUID(uuidString: value),
+                      let start = starts[id], id != owner.id || start != owner.start else { continue }
+                references[clip.id] = clip.technique
+                archive.matches[j].clips[k].technique.referenceID = owner.id.uuidString
+                archive.matches[j].clips[k].technique.rightOffset += start - owner.start
+            }
+        }
+        if !originals.isEmpty {
+            undoBoxes[owner.id] = TrackUndo(originals: originals, applied: owner, references: references)
+        }
+        if !automatic { requestFusion(game.id) }
+        let needsMedia = originals.contains { $0.analysis != nil } && owner.analysis?.covers(owner) != true
+        if live.source(movie.id)?.url == movie.url {
+            enqueueExport(game.id, clips: [owner.id], explicit: needsMedia)
+        }
+        return joined.count
+    }
+
+    func undoTrack(gameID: UUID, clipID: UUID) {
+        guard busy == nil, let undo = undoBoxes[clipID],
+              var live = archive.matches.first(where: { $0.id == gameID })?.clips.first(where: { $0.id == clipID })
+        else { return }
+        // Saving the analysis movie can finish between tracking and undo.
+        live.analysis = undo.applied.analysis
+        guard live == undo.applied else {
+            message = "这段视频在追踪后有新的编辑，无法直接撤销合并。"
+            return
+        }
+        let starts = Dictionary(uniqueKeysWithValues: undo.originals.map { ($0.id, $0.start) })
+        for clip in archive.matches.flatMap(\.clips) where clip.technique.referenceID == clipID.uuidString {
+            if let old = undo.references[clip.id], let reference = old.referenceID.flatMap(UUID.init(uuidString:)),
+               let origin = starts[reference] {
+                if abs(old.rightOffset + (origin - live.start) - clip.technique.rightOffset) < 0.00001 { continue }
+            } else if starts[clipID] == live.start {
+                continue
+            }
+            message = "追踪后已设置新的技术对照，撤销会改变对照位置。"
+            return
+        }
+        update(gameID) { game in
+            game.clips.removeAll { $0.id == clipID }
+            game.clips.append(contentsOf: undo.originals)
+        }
+        for j in archive.matches.indices {
+            for k in archive.matches[j].clips.indices {
+                let current = archive.matches[j].clips[k]
+                guard let old = undo.references[current.id], current.technique.referenceID == clipID.uuidString else { continue }
+                archive.matches[j].clips[k].technique.referenceID = old.referenceID
+                archive.matches[j].clips[k].technique.rightOffset = old.rightOffset
+            }
+        }
+        undoBoxes[clipID] = nil
+        if self.clipID == clipID && !undo.originals.contains(where: { $0.id == clipID }) {
+            self.clipID = undo.originals.first?.id
+        }
+        save()
+        notice = "已恢复原片段范围和追踪位置。"
+    }
+
     func saveAnalysis(_ game: Match, _ clip: Highlight) {
         enqueueExport(game.id, clips:[clip.id], explicit:true)
     }
@@ -607,8 +902,97 @@ final class LibraryStore: ObservableObject {
         beginQueuedExport()
     }
 
+    // Entering an existing match and making a fresh confirmation share
+    // this queue. Finish linking shifts before exporting their excerpts.
+    func requestFusion(_ gameID: UUID) {
+        guard readFailure == nil, !fusionQueue.contains(gameID),
+              let match = archive.matches.first(where: { $0.id == gameID }), !match.demo,
+              match.movies.contains(where: { !match.fusionPairs(for: $0.id).isEmpty }) else { return }
+        fusionQueue.append(gameID)
+        beginQueuedExport()
+    }
+
+    private func beginFusion(_ gameID: UUID) -> Bool {
+        guard let snapshot = archive.matches.first(where: { $0.id == gameID }),
+              !snapshot.demo, readFailure == nil else { return false }
+        let work = snapshot.movies.compactMap { movie -> (MovieSource, [(Highlight, Highlight)])? in
+            guard movie.available else { return nil }
+            let pairs = snapshot.fusionPairs(for: movie.id).filter {
+                let stamp = ShiftPair(movie, $0.0, $0.1, snapshot)
+                return checkedPairs[$0.1.id] != stamp
+            }
+            return pairs.isEmpty ? nil : (movie,pairs)
+        }
+        guard !work.isEmpty else { return false }
+        let total = work.reduce(0) { $0 + $1.1.count }
+        run("核对相邻片段并补追球员") { progress in
+            let inspect = work.contains { $0.1.contains { $0.1.start > $0.0.end + 0.145 } }
+            let profile = inspect ? try await snapshot.kitProfile() : SkaterKitProfile([])
+            var completed = 0, merged = 0
+            for (movie,pairs) in work {
+                var paths = [UUID: [PlayerBox]]()
+                var checked = [UUID: ShiftPair]()
+                for (left,right) in pairs {
+                    try Task.checkCancellation()
+                    let base = completed
+                    let from = min(left.end, right.start), to = max(left.end, right.start)
+                    self.busy = "核对 \(snapshot.number) 号 · \(clock(from)) 至 \(clock(to)) · \(base+1)/\(total)"
+                    if right.start > left.end + 0.145 {
+                        paths[right.id] = try await ShiftDetector.bridge(movie: movie, left: left, right: right,
+                            number: snapshot.number, color: snapshot.color, profile: profile) {
+                            progress((Double(base) + $0) / Double(total))
+                        }
+                    }
+                    checked[right.id] = ShiftPair(movie, left, right, snapshot)
+                    completed += 1
+                    progress(Double(completed) / Double(total))
+                }
+                try Task.checkCancellation()
+                guard let live = self.archive.matches.first(where: { $0.id == gameID }),
+                      let original = live.source(movie.id), original.url == movie.url,
+                      original.available else { continue }
+                // If the user corrected a position while decoding, do not
+                // apply an old path to the new selection or to new neighbours.
+                let valid = live.fusionPairs(for: movie.id).filter {
+                    checked[$0.1.id] == ShiftPair(original, $0.0, $0.1, live)
+                }
+                for (_,right) in valid { self.checkedPairs[right.id] = checked[right.id] }
+                let validIDs = Set(valid.map { $0.1.id })
+                guard valid.contains(where: { $0.1.start <= $0.0.end + 0.145 || paths[$0.1.id] != nil }) else { continue }
+                var changes = Match.DetectionChanges()
+                self.update(gameID) { match in
+                    changes = match.fuseShifts(for: movie.id, bridges: paths.filter { validIDs.contains($0.key) },
+                                              eligible: validIDs)
+                }
+                merged += changes.absorbed.count
+                let starts = Dictionary(uniqueKeysWithValues: live.clips.map { ($0.id, $0.start) })
+                self.reconcile(changes.absorbed, starts: starts)
+                self.exportQueue.removeAll { $0.0 == gameID && changes.absorbed[$0.1] != nil }
+                for id in changes.changed {
+                    self.undoBoxes[id] = nil
+                    let hadMedia = live.clips.contains { ($0.id == id || changes.absorbed[$0.id] == id) && $0.analysis != nil }
+                    self.enqueueExport(gameID, clips: [id], explicit: hadMedia)
+                }
+            }
+            if merged > 0, let game = self.archive.matches.first(where: { $0.id == gameID }) {
+                self.notice = "已合并 \(merged) 处连续片段，现有 \(game.kept.count) 个已确认回合。"
+            } else {
+                self.notice = "相邻片段之间的定位证据不足，已保留原分段。"
+            }
+        }
+        return true
+    }
+
     private func beginQueuedExport() {
-        guard busy == nil, !exportQueue.isEmpty else { return }
+        guard busy == nil else { return }
+        while !pendingSelections.isEmpty {
+            pendingSelections.removeFirst()()
+            if busy != nil { return }
+        }
+        while !fusionQueue.isEmpty {
+            if beginFusion(fusionQueue.removeFirst()) { return }
+        }
+        guard !exportQueue.isEmpty else { return }
         let requests = exportQueue
         exportQueue = []
         let folder = analysisFolder, root = libraryFolder, blur = preferences.blurFaces
@@ -676,7 +1060,11 @@ final class LibraryStore: ObservableObject {
         // Every question belongs to a moment. Without one near this time, add it
         // so the answer shows up with the conclusion and in the growth record.
         var clip = clip
-        if (chosen.flatMap { id in clip.moments.first { $0.id == id } }) == nil, clip.moment(near: time) == nil,
+        let isTech = images != nil
+        let chosenMoment = chosen.flatMap { id in
+            clip.moments.first { $0.id == id && ($0.topic.kind == .technique) == isTech }
+        }
+        if chosenMoment == nil, clip.moment(near: time, technique:isTech) == nil,
            clip.start <= time, time <= clip.end {
             let topic: Topic = images != nil ? (Topic(rawValue: clip.technique.focus) ?? .none)
                                              : (match.goal.topic.kind == .tactic ? match.goal.topic : .none)
@@ -688,7 +1076,6 @@ final class LibraryStore: ObservableObject {
             clip.moments.append(added)
         }
         let role = clip.role.isEmpty ? match.role : clip.role
-        let isTech = images != nil
         var focus = tactical
         if !isTech && context.isEmpty && focus == nil {
             // Never use a later sighting to infer the decision-time position.
@@ -700,7 +1087,7 @@ final class LibraryStore: ObservableObject {
         }
         let task = isTech ? "根据提供的画面和测量值，比较同一动作阶段，指出一个可改善的动作、练习方式和判断改进的依据。避免推测肌肉发力、伤病或把成年运动员的角度当作儿童标准。" :
             "只根据决策时刻及之前的站位和分工分析。先判断球员能看到什么、能否接应，以及对手是否能封住路线。关键信息不足时，先问孩子一两个具体问题。信息足够时，给出一个首选动作、理由及风险。区分实际站位和假设路线。"
-        let moment = chosen.flatMap { id in clip.moments.first { $0.id == id } } ?? clip.moment(near: time)
+        let moment = chosenMoment ?? clip.moment(near: time, technique:isTech)
         let fallback = (moment?.coachQuestion.isEmpty ?? true) ? (moment?.topic ?? .none).question : moment?.coachQuestion ?? ""
         var text = """
         你是青少年冰球教练。用简短中文回答，区分画面证据和推测。\(match.demo ? "本次为虚构战术演示。" : "")
@@ -709,7 +1096,9 @@ final class LibraryStore: ObservableObject {
         \(context.isEmpty ? fallback : context)
         """
         if !isTech, let choice = moment?.childChoice, !choice.isEmpty { text += "\n孩子最初的选择是" + choice }
-        if !match.goal.isEmpty { text += "\n本场练习目标是" + match.goal.label + "。" }
+        if !match.goal.isEmpty, (match.goal.topic.kind == .technique) == isTech {
+            text += "\n本场练习目标是" + match.goal.label + "。"
+        }
         prompt = PromptDraft(match: match.id, clip: clip.id, time: time, title: title, text: text,
                              images: images ?? [], movie: isTech ? nil : match.playbackSource(clip)?.url,
                              start: clip.start, tactical: focus, technique: isTech, moment: moment?.id)

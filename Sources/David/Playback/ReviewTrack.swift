@@ -10,6 +10,11 @@ struct ReviewTrack: Sendable {
         var samples: [PlayerBox] = []
         for box in sorted {
             if let last = samples.last, last.time == box.time {
+                if (last.selected == true) != (box.selected == true),
+                   min(last.confidence, box.confidence) >= 0.55 {
+                    if box.selected == true { samples[samples.count - 1] = box }
+                    continue
+                }
                 if (last.numberSeen == box.numberSeen && last.confidence <= box.confidence)
                     || (!last.numberSeen && box.numberSeen && box.confidence >= 0.55)
                     || (last.confidence < 0.55 && box.confidence >= 0.55) {
@@ -19,7 +24,7 @@ struct ReviewTrack: Sendable {
                 samples.append(box)
             }
         }
-        self.boxes = samples
+        self.boxes = MotionContinuity.checked(samples)
     }
 
     func rect(at time: Double) -> CGRect? { location(at: time)?.rect }
@@ -121,10 +126,12 @@ struct ReviewTrack: Sendable {
 
     private func accepted(_ sample: PlayerBox) -> CGRect? {
         let box = sample.rect
-        guard sample.confidence.isFinite, sample.confidence >= 0.55,
+        guard !sample.unresolvedClick, sample.confidence.isFinite, sample.confidence >= 0.55,
               box.minX.isFinite, box.minY.isFinite, box.width.isFinite, box.height.isFinite,
               box.size.width > 0, box.size.height > 0 else { return nil }
-        let visible = box.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        let bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+        if bounds.contains(box) { return box }
+        let visible = box.intersection(bounds)
         guard !visible.isEmpty, visible.width * visible.height >= box.width * box.height * 0.6 else { return nil }
         return visible
     }
