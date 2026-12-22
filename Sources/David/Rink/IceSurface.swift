@@ -44,11 +44,11 @@ enum RinkTool: String, CaseIterable {
 extension RinkRole {
     var tint: Color {
         switch self {
-        case .focus: Color(red: 0.02, green: 0.51, blue: 0.46)
-        case .teammate: Color(red: 0.11, green: 0.36, blue: 0.84)
-        case .opponent: Color(red: 0.86, green: 0.26, blue: 0.16)
-        case .unknown: Color(red:0.43,green:0.48,blue:0.56)
-        case .referee: Color(red:0.16,green:0.16,blue:0.16)
+        case .focus: PlayPalette.focusDeep
+        case .teammate: BoardInk.color(BoardInk.teammate)
+        case .opponent: BoardInk.color(BoardInk.opponent)
+        case .unknown: BoardInk.color(BoardInk.unknown)
+        case .referee: BoardInk.color(BoardInk.referee)
         case .puck: Color(red: 0.08, green: 0.11, blue: 0.19)
         }
     }
@@ -146,41 +146,42 @@ struct IceLayout {
     }
 
     func paint(_ context: inout GraphicsContext) {
-        let blue = Color(red: 0.22, green: 0.52, blue: 0.82)
-        let red = Color(red: 0.89, green: 0.36, blue: 0.40)
+        // Pale on purpose: the players use strong blue and red on top.
+        let blue = BoardInk.color(BoardInk.blueLine), red = BoardInk.color(BoardInk.redLine)
         func at(_ x: Double, _ y: Double) -> CGPoint { rinkPoint(CGPoint(x:x,y:y)) }
         func circle(_ p: CGPoint, _ r: Double) -> Path {
             Path(ellipseIn: CGRect(x:p.x-r,y:p.y-r,width:2*r,height:2*r))
         }
         context.clip(to: Path(frame.insetBy(dx: -8, dy: -8)))
-        context.stroke(contour, with:.color(Color(red:0.57, green:0.71, blue:0.80)),lineWidth: 6)
-        context.fill(contour,with:.linearGradient(Gradient(colors:[Color(red:0.99,green:1,blue:1), Color(red:0.89,green:0.95,blue:0.99)]),startPoint:at(0,0),endPoint:at(1,1)))
+        context.stroke(contour, with:.color(BoardInk.color(BoardInk.boards)),lineWidth: 5)
+        context.fill(contour,with:.linearGradient(Gradient(colors:[Color(red:0.99,green:1,blue:1), Color(red:0.95,green:0.975,blue:0.99)]),startPoint:at(0,0),endPoint:at(1,1)))
         context.clip(to: contour)
         let g = RinkGeometry.self
         for x in [g.goalLine,g.blueLine,0.50,1-g.blueLine,1-g.goalLine] {
             let wide = x == g.blueLine || x == 1-g.blueLine
             var line = Path()
             line.move(to: at(x,0)); line.addLine(to: at(x,1))
-            context.stroke(line,with:.color((wide ? blue : red).opacity(0.56)),lineWidth:wide || x == 0.5 ? max(2,height*0.014) : 1)
+            context.stroke(line,with:.color(wide ? blue : red),lineWidth:wide || x == 0.5 ? max(2,height*0.012) : 1.2)
         }
         var centerLine = Path()
         centerLine.move(to: at(0.5,0)); centerLine.addLine(to: at(0.5,1))
         context.stroke(centerLine,with:.color(.white.opacity(0.77)),style:StrokeStyle(lineWidth:1.2,dash:[3,3]))
-        context.stroke(circle(at(0.5,0.5),height*g.circleRadius),with:.color(blue.opacity(0.60)),lineWidth:1.3)
-        context.fill(circle(at(0.5,0.5),3.3),with:.color(blue))
+        context.stroke(circle(at(0.5,0.5),height*g.circleRadius),with:.color(blue),lineWidth:1.4)
+        context.fill(circle(at(0.5,0.5),2.6),with:.color(blue))
         for x in [g.endSpotX,g.neutralSpotX,1-g.neutralSpotX,1-g.endSpotX] {
             for y in [g.spotY,1-g.spotY] {
                 let c = at(x,y)
-                context.fill(circle(c,max(2,height*0.011)),with:.color(red))
+                // Rings, not dots: a solid red dot reads as an opponent.
+                context.stroke(circle(c,max(2,height*0.009)),with:.color(red),lineWidth:1.5)
                 if x < 0.3 || x > 0.7 {
-                    context.stroke(circle(c,height*g.circleRadius),with:.color(red.opacity(0.56)),lineWidth:1.1)
+                    context.stroke(circle(c,height*g.circleRadius),with:.color(red),lineWidth:1.3)
                     for dx in [-0.04,0.04] {
                         for dy in [-0.055,0.055] {
                             var mark = Path()
                             mark.move(to: CGPoint(x:c.x+dx*height*0.40,y:c.y+dy*height))
                             mark.addLine(to: CGPoint(x:c.x+dx*height,y:c.y+dy*height))
                             mark.addLine(to: CGPoint(x:c.x+dx*height,y:c.y+dy*height*0.45))
-                            context.stroke(mark,with:.color(red.opacity(0.7)),lineWidth:0.9)
+                            context.stroke(mark,with:.color(red),lineWidth:1)
                         }
                     }
                 }
@@ -194,11 +195,11 @@ struct IceLayout {
             crease.addQuadCurve(to: CGPoint(x:point.x, y:point.y+height*g.creaseRadius),
                                 control:CGPoint(x:point.x+side*height*g.creaseRadius*2, y:point.y))
             crease.closeSubpath()
-            context.fill(crease, with:.color(blue.opacity(0.22)))
-            context.stroke(crease, with:.color(red.opacity(0.65)), lineWidth:1)
+            context.fill(crease, with:.color(blue.opacity(0.35)))
+            context.stroke(crease, with:.color(red), lineWidth:1.2)
             let net = CGRect(x:point.x-(x < 0.5 ? height*g.netDepth : 0), y:point.y-height*g.netWidth/2,
                              width:height*g.netDepth,height:height*g.netWidth)
-            context.stroke(Path(roundedRect:net,cornerRadius:2),with:.color(red),lineWidth:1.6)
+            context.stroke(Path(roundedRect:net,cornerRadius:2),with:.color(BoardInk.color(BoardInk.boards)),lineWidth:1.6)
         }
     }
 }
@@ -229,6 +230,8 @@ struct IceSurface: View {
     var lastKnown: CGPoint? = nil
     var stage: ReviewStage? = nil
     var showTeammateLinks = false
+    /// 1 for somebody seen now, less while joined over a loss of sight.
+    var presence: (UUID) -> Double = { _ in 1 }
     @RinkState private var previousFormation: [UUID] = []
     @RinkState private var drag: [CGPoint] = []
     @RinkState private var moving: RinkToken?
@@ -236,7 +239,7 @@ struct IceSurface: View {
 
     private var visible: [RinkPlacement] {
         play.tokens.compactMap { token in
-            guard let s = token.position(at:time, proposed:proposed) else { return nil }
+            guard let s = token.position(at:time, proposed:proposed), presence(token.id) > 0.02 else { return nil }
             return RinkPlacement(token:token, sample:s)
         }
     }
@@ -249,7 +252,7 @@ struct IceSurface: View {
             let ghost = !proposed && calibration == nil && !placements.contains(where: { $0.token.role == .focus })
                 ? lastKnown.map(layout.display) : nil
             let formation = showTeammateLinks && !proposed && calibration == nil
-                ? TeammateLinks(placements:placements, bounds:layout.frame, previous:previousFormation) { item in
+                ? TeammateLinks(placements:placements.filter { presence($0.token.id) > 0.3 } + heldFocus(placements), bounds:layout.frame, previous:previousFormation) { item in
                     let p = moving?.id == item.token.id ? drag.last : item.sample.point
                     guard let p, RinkBoard.onSurface(p) else { return nil }
                     return layout.display(p)
@@ -292,7 +295,9 @@ struct IceSurface: View {
                         if let p = moving?.id == token.id ? drag.last : item.sample.point {
                             let center = layout.display(p)
                             let label = token.role == .focus ? (number.isEmpty ? "我" : number) : ""
-                            drawToken(token,center,label,layout.frame.height,&context)
+                            var faded = context
+                            faded.opacity = moving?.id == token.id ? 1 : presence(token.id)
+                            drawToken(token,center,label,layout.frame.height,&faded)
                         }
                     }
                     if let advice {
@@ -346,6 +351,12 @@ struct IceSurface: View {
         }
     }
 
+    /// Our player's last place, while hidden for a moment, keeps the formation up.
+    private func heldFocus(_ placements: [RinkPlacement]) -> [RinkPlacement] {
+        guard let lastKnown, !placements.contains(where: { $0.token.role == .focus }) else { return [] }
+        return [RinkPlacement(token:RinkToken(role:.focus),sample:RinkSample(time:time,point:lastKnown))]
+    }
+
     private func hit(_ p: CGPoint,_ layout: IceLayout,_ placements: [RinkPlacement]) -> RinkToken? {
         var best: CGFloat = 19
         var token: RinkToken?
@@ -363,9 +374,15 @@ struct IceSurface: View {
 
     private func drawTrail(_ points: [CGPoint], color: Color, context: inout GraphicsContext) {
         guard points.count > 1 else { return }
+        // A Catmull-Rom curve through the samples: the skater's path is
+        // drawn as a glide, not as a polyline of quarter-second chords.
         for i in 1..<points.count {
+            let p0 = points[max(0,i-2)], p1 = points[i-1], p2 = points[i], p3 = points[min(points.count-1,i+1)]
             var trail = Path()
-            trail.move(to: points[i-1]); trail.addLine(to: points[i])
+            trail.move(to: p1)
+            trail.addCurve(to: p2,
+                           control1: CGPoint(x: p1.x + (p2.x-p0.x)/6, y: p1.y + (p2.y-p0.y)/6),
+                           control2: CGPoint(x: p2.x - (p3.x-p1.x)/6, y: p2.y - (p3.y-p1.y)/6))
             context.stroke(trail,with:.color(color.opacity(0.28 + 0.58 * Double(i) / Double(points.count-1))),
                            style:StrokeStyle(lineWidth:3,lineCap:.round))
         }
@@ -389,7 +406,7 @@ struct IceSurface: View {
     }
 
     private func drawLastKnown(_ center: CGPoint,_ h: CGFloat,_ context: inout GraphicsContext) {
-        let radius = min(15,max(10,h*0.048))
+        let radius = min(11,max(8.4,h*0.033))
         let tint = RinkRole.focus.tint
         context.stroke(dot(center,r:radius),with:.color(tint.opacity(0.60)),
                        style:StrokeStyle(lineWidth:1.8,lineCap:.round,dash:[3,4]))
@@ -398,17 +415,24 @@ struct IceSurface: View {
     }
 
     private func drawToken(_ token: RinkToken,_ center: CGPoint,_ label: String,_ h: CGFloat,_ context: inout GraphicsContext) {
-        let radius = token.role == .puck ? 5 : (token.role == .focus ? min(16,max(11,h*0.049)) : min(9,max(5,h*0.024)))
-        if selected == token.id || token.role == .focus {
-            context.stroke(dot(center,r:radius+3.8),with:.color(token.role.tint),lineWidth:2)
+        let radius = PlayerMark.radius(token.role,board:h)
+        if PlayerMark.isKeeper(token) {
+            let size = PlayerMark.keeperRadius(board:h)
+            if selected == token.id {
+                context.stroke(dot(center,r:size*1.5+3),with:.color(token.role.tint),lineWidth:2)
+            }
+            PlayerMark.drawKeeper(token.role,at:center,radius:size,in:&context)
+            return
         }
-        context.fill(dot(center,r:radius),with:.color(token.role.tint))
-        context.stroke(dot(center,r:radius),with:.color(.white),lineWidth:1.5)
+        if selected == token.id || token.role == .focus {
+            context.stroke(PlayerMark.outline(token.role,at:center,radius:radius+3.4),with:.color(token.role.tint),lineWidth:2)
+        }
+        PlayerMark.draw(token.role,at:center,radius:radius,in:&context)
         if !label.isEmpty {
             context.draw(Text(label).font(.system(size:radius*(label.count>2 ? 0.76:1.02),weight:.bold,design:.rounded))
-                .foregroundStyle(.white),at:center)
+                .foregroundStyle(token.role == .focus ? Color.reviewNavy : .white),at:center)
         } else if token.role == .focus {
-            context.fill(dot(center,r:3.3),with:.color(.white))
+            context.fill(dot(center,r:2.6),with:.color(.white))
         }
     }
 }

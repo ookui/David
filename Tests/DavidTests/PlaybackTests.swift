@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import AVFoundation
+import os
 @testable import David
 
 @Suite("个人回放")
@@ -79,6 +80,19 @@ struct PlaybackTests {
         #expect(ReviewPlayer.timestamp(3601.25) == "1:00:01.25")
     }
 
+    @Test func marksBelongToTheFrameOnScreen() {
+        let d = 1.0 / 30
+        // Any refresh inside a frame's time shows that frame.
+        for offset in [0.0, 0.008, 0.017, 0.032] {
+            #expect(abs(PlaybackClock.frame(at: 616 + 5 * d + offset, every: d) - (616 + 5 * d)) < 1e-6)
+        }
+        // A clock that reads a hair early has still reached the next frame.
+        #expect(abs(PlaybackClock.frame(at: 6 * d - 0.0003, every: d) - 6 * d) < 1e-6)
+        // Saved clips start their frames at the clip, not at a whole frame of the source.
+        #expect(abs(PlaybackClock.frame(at: 10.01 + 2.5 * d, every: d, from: 10.01) - (10.01 + 2 * d)) < 1e-6)
+        #expect(PlaybackClock.frame(at: 3.7, every: 0) == 3.7)
+    }
+
     @Test func recognizePhoneAndPQVideo() {
         #expect(PlaybackFormat.isHDR(transfer: AVVideoTransferFunction_ITU_R_2100_HLG))
         #expect(PlaybackFormat.isHDR(transfer: AVVideoTransferFunction_SMPTE_ST_2084_PQ))
@@ -124,7 +138,7 @@ struct PlaybackTests {
             for y in (footY - 10)...(footY + 10) {
                 for x in (footX - 16)...(footX + 16) {
                     let i = row * y + 4 * x
-                    if bytes[i] > 150 && bytes[i+1] > 150 && bytes[i+2] < 165 { visible = true }
+                    if bytes[i] < 130 && bytes[i+1] > 140 && bytes[i+2] > 200 { visible = true }
                 }
             }
             #expect(visible, "No ring at \(seconds)")
@@ -163,6 +177,34 @@ struct PlaybackTests {
         deck.seek(0.6)
         deck.toggle()
         try await waitFor("play through clip end 0.8", deck) { !deck.playing && abs(deck.position - 0.8) < 0.01 }
+    }
+
+    /// Playing, pausing and seeking inside one clip must leave both limits
+    /// alone: every assignment rebuilds the decoders and the picture stumbles.
+    @MainActor
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DAVID_MEDIA_TESTS"] == "1"))
+    func limitsAreSetOnce() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await ExportTests().makeMovie(url, portrait: false)
+        let deck = ReviewPlayback(pagePeriod: 0.1)
+        let layer = AVPlayerLayer(player: deck.player)
+        defer { layer.player = nil; deck.close() }
+        deck.open(ReviewMedia(url: url, start: 0.1, end: 0.9), at: 0.1)
+        try await waitFor("open", deck) { deck.available && abs(deck.player.currentTime().seconds - 0.1) < 0.01 }
+        let item = try #require(deck.player.currentItem)
+        let count = OSAllocatedUnfairLock(initialState: 0)
+        let watch = [item.observe(\.reversePlaybackEndTime) { _, _ in count.withLock { $0 += 1 } },
+                     item.observe(\.forwardPlaybackEndTime) { _, _ in count.withLock { $0 += 1 } }]
+        defer { watch.forEach { $0.invalidate() } }
+        deck.toggle()
+        try await waitFor("play", deck) { deck.now > 0.25 }
+        deck.toggle()
+        #expect(!deck.playing && deck.position == deck.now && deck.clock.time == deck.now)
+        deck.seek(0.4, resume: true)
+        try await waitFor("resume", deck) { deck.now > 0.5 }
+        deck.pause()
+        #expect(count.withLock { $0 } == 0)
     }
 
     @MainActor

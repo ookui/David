@@ -9,11 +9,15 @@ func color(_ s:Int) -> CGColor {
 }
 // The artwork in scripts/AppIcon.png (1024 × 1024, tile and shadow included)
 // is the icon. The drawn mark below is only a fallback when it is missing.
-let artwork: CGImage? = {
-    let url = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("scripts/AppIcon.png")
+// scripts/AppIcon-small.png is the simplified cut for 32 px and below.
+// Both are exported from the .svg files next to them.
+func loadArtwork(_ name: String) -> CGImage? {
+    let url = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("scripts/" + name)
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
     return CGImageSourceCreateImageAtIndex(source, 0, nil)
-}()
+}
+let largeArtwork = loadArtwork("AppIcon.png")
+let smallArtwork = loadArtwork("AppIcon-small.png")
 let sides = [16,32,128,256,512]
 let scales = 1...2
 // ImageIO encodes 1x 16/32 pt icons with their legacy masks. Storing PNG
@@ -26,7 +30,7 @@ for side in sides {
         let size = side * scale
         let c = CGContext(data:nil,width:size,height:size,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
         c.scaleBy(x:CGFloat(size)/1024,y:CGFloat(size)/1024)
-        if let artwork {
+        if let artwork = size <= 32 ? (smallArtwork ?? largeArtwork) : largeArtwork {
             c.interpolationQuality = .high
             c.draw(artwork, in: CGRect(x:0,y:0,width:1024,height:1024))
         } else {

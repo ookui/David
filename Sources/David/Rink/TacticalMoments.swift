@@ -8,6 +8,7 @@ struct TacticalMoments: View {
     @Binding var clip: Highlight
     let time: Double
     let seek: (Double) -> Void
+    @UIState private var opinions = false
 
     private var indices: [Int] { clip.moments.indices.filter { clip.moments[$0].topic.kind != .technique } }
     private var selected: Int? {
@@ -69,6 +70,10 @@ struct TacticalMoments: View {
                 Text("未判断").tag(nil as MomentOutcome?)
                 ForEach(MomentOutcome.allCases,id:\.self) { Text($0.rawValue).tag(Optional($0)) }
             }.pickerStyle(.segmented)
+            Text("判断后会进入“本场小结 · 给孩子看”。").font(.caption).foregroundStyle(.secondary)
+            TextField("一句结论：下次要做到什么",text:m.conclusion,axis:.vertical).lineLimit(1...4)
+            DisclosureGroup("教练和 AI 的意见",isExpanded:$opinions) {
+              VStack(alignment:.leading,spacing:8) {
             TextField("想问教练的问题",text:m.coachQuestion,axis:.vertical).lineLimit(1...4)
             TextField("教练的回答",text:m.coachReply,axis:.vertical).lineLimit(1...5)
             Button { store.ask(game,clip,time:current.time,moment:current.id) } label: {
@@ -80,8 +85,8 @@ struct TacticalMoments: View {
                     Text(note.reply).font(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                 }
             }
-            Text("结论").font(.caption.bold())
-            TextField("采纳一句：下次要做到什么",text:m.conclusion,axis:.vertical).lineLimit(1...4)
+              }.frame(maxWidth:.infinity,alignment:.leading).padding(.top,6)
+            }
             HStack {
                 Button("设为下次目标") {
                     guard let player = game.playerID else { return }

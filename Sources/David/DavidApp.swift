@@ -113,6 +113,7 @@ struct Workspace: View {
                             nav(.review,badge:g.clips.filter { $0.status == .pending }.count)
                             if g.kind != .practice { nav(.coach) }
                             nav(.technique)
+                            nav(.summary)
                         }
                     }
                 }.listStyle(.sidebar)
@@ -199,7 +200,9 @@ struct GameWorkspace: View {
     @EnvironmentObject var store: LibraryStore
     let game: Match
     var body: some View {
-        if store.section == .source, let movie = store.source ?? game.movies.first {
+        if store.section == .summary {
+            GameSummary(game:game)
+        } else if store.section == .source, let movie = store.source ?? game.movies.first {
             if available(movie) {
                 SourceView(game:game,movie:movie).id(movie.id)
             } else { missing(movie) }
@@ -208,8 +211,12 @@ struct GameWorkspace: View {
                 if [.review,.track].contains(store.section) {
                     ReviewDesk(game:game,movie:movie,clip:store.binding(game,clip))
                 } else {
-                    detail(clip,movie).id("\(clip.id)-\(store.section.isTactics ? "tactics" : store.section.rawValue)")
-                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                    VStack(spacing:0) {
+                        detail(clip,movie).id("\(clip.id)-\(store.section.isTactics ? "tactics" : store.section.rawValue)")
+                            .frame(maxWidth:.infinity,maxHeight:.infinity)
+                        Divider()
+                        ClipStrip(game:game,clip:clip,technique:store.section == .technique)
+                    }
                 }
             } else { missing(movie) }
         } else {

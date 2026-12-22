@@ -7,17 +7,17 @@ import UniformTypeIdentifiers
 enum SectionID: String, CaseIterable, Identifiable {
     case library = "资料库", growth = "成长档案"
     case source = "原片与识别", review = "片段核验", track = "修正轨迹"
-    case coach = "分段复盘", rink = "白板", simulate = "推演"
-    case technique = "技术复盘"
+    case coach = "战术复盘", simulate = "推演"
+    case technique = "技术复盘", summary = "本场小结"
     var id: Self { self }
-    static let tactics: [SectionID] = [.coach, .rink, .simulate]
-    var isClipPage: Bool { ![.library, .growth, .source].contains(self) }
+    static let tactics: [SectionID] = [.coach, .simulate]
+    var isClipPage: Bool { ![.library, .growth, .source, .summary].contains(self) }
     var isTactics: Bool { SectionID.tactics.contains(self) }
     /// The sidebar entry that shows as selected for this page.
     var sidebar: SectionID {
         switch self {
         case .track: return .review
-        case .rink, .simulate: return .coach
+        case .simulate: return .coach
         default: return self
         }
     }
@@ -27,11 +27,12 @@ enum SectionID: String, CaseIterable, Identifiable {
         case .review: return "② 片段核验"
         case .coach: return "③ 战术复盘"
         case .technique: return "④ 技术复盘"
+        case .summary: return "⑤ 本场小结"
         default: return rawValue
         }
     }
     var title: String {
-        if isTactics { return "战术复盘 · " + rawValue }
+        if self == .simulate { return "战术复盘 · 推演" }
         if self == .track { return "片段核验 · 修正轨迹" }
         return rawValue
     }
@@ -41,8 +42,9 @@ enum SectionID: String, CaseIterable, Identifiable {
         case .growth: return "chart.xyaxis.line"
         case .source: return "viewfinder"
         case .review, .track: return "person.crop.rectangle"
-        case .coach, .rink, .simulate: return "sportscourt"
+        case .coach, .simulate: return "sportscourt"
         case .technique: return "figure.ice.hockey"
+        case .summary: return "chart.bar.doc.horizontal"
         }
     }
 }
@@ -271,6 +273,13 @@ struct Highlight: Codable, Identifiable, Equatable {
     var reviewedFrom: Double? = nil
     /// The reviewer deliberately cut this excerpt. Preserve its boundaries.
     var independentCut: Bool? = nil
+    /// What the picture shows, read from the number of skaters; `scene` is the
+    /// reviewer's own answer and wins.
+    var autoScene: ClipScene? = nil
+    var scene: ClipScene? = nil
+    /// `ShiftDetector.coveredVersion` of the last search behind other players.
+    var coveredPass: Int? = nil
+    var isPlay: Bool { (scene ?? autoScene) != .other }
     var length: Double { end - start }
     var range: String { "\(clock(start)) – \(clock(end))" }
     var keyTime: Double { min(end, max(start, decision ?? moments.first?.time ?? boxes.first(where: { $0.numberSeen })?.time ?? boxes.first?.time ?? (start+end)/2)) }
@@ -299,7 +308,7 @@ struct Highlight: Codable, Identifiable, Equatable {
 }
 extension Highlight {
     private enum Key: String, CodingKey {
-        case id, sourceID, start, end, boxes, confidence, status, favorite, role, moments, ink, board, technique, notes, decision, modified, analysis, reviewedThrough, reviewedFrom, independentCut
+        case id, sourceID, start, end, boxes, confidence, status, favorite, role, moments, ink, board, technique, notes, decision, modified, analysis, reviewedThrough, reviewedFrom, independentCut, autoScene, scene, coveredPass
         case topic, childChoice, coachQuestion, coachReply, opportunity, action, received
     }
     init(from decoder: Decoder) throws {
@@ -320,6 +329,9 @@ extension Highlight {
         modified = try c.decodeIfPresent(Bool.self, forKey: .modified) ?? false
         analysis = try c.decodeIfPresent(AnalysisMedia.self, forKey: .analysis)
         independentCut = try c.decodeIfPresent(Bool.self, forKey: .independentCut)
+        autoScene = try c.decodeIfPresent(ClipScene.self, forKey: .autoScene)
+        scene = try c.decodeIfPresent(ClipScene.self, forKey: .scene)
+        coveredPass = try c.decodeIfPresent(Int.self, forKey: .coveredPass)
         reviewedFrom = try c.decodeIfPresent(Double.self, forKey: .reviewedFrom)
         reviewedThrough = try c.decodeIfPresent(Double.self, forKey: .reviewedThrough)
         if let saved = try c.decodeIfPresent([Moment].self, forKey: .moments) {
@@ -352,6 +364,7 @@ extension Highlight {
         try c.encode(start, forKey: .start)
         try c.encode(end, forKey: .end)
         try c.encode(boxes, forKey: .boxes)
+        try c.encodeIfPresent(coveredPass, forKey: .coveredPass)
         try c.encodeIfPresent(confidence, forKey: .confidence)
         try c.encode(status, forKey: .status)
         try c.encode(favorite, forKey: .favorite)
@@ -365,6 +378,8 @@ extension Highlight {
         try c.encode(modified, forKey: .modified)
         try c.encodeIfPresent(analysis, forKey: .analysis)
         try c.encodeIfPresent(independentCut, forKey: .independentCut)
+        try c.encodeIfPresent(autoScene, forKey: .autoScene)
+        try c.encodeIfPresent(scene, forKey: .scene)
         try c.encodeIfPresent(reviewedFrom, forKey: .reviewedFrom)
         try c.encodeIfPresent(reviewedThrough, forKey: .reviewedThrough)
     }

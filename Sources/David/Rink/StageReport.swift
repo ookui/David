@@ -152,12 +152,38 @@ struct StageReport: Equatable {
 extension RinkBoard {
     /// Camera tracks, archived image annotations and rink edits are merged
     /// once. The surface, AI and simulation all consume this same play.
+    /// A stray click on the board used to store a position for our player. When
+    /// the video shows them metres away a moment before and after, the
+    /// video is right. The stored edit is left alone, only not used.
+    private func plausible(_ edits: RinkPlay, beside seen: RinkPlay) -> RinkPlay {
+        guard let focus = seen.tokens.first(where:{ $0.role == .focus }),
+              let index = edits.tokens.firstIndex(where:{ $0.role == .focus }) else { return edits }
+        var result = edits
+        result.tokens[index].samples.removeAll { s in
+            guard s.detected != true, let p = s.point else { return false }
+            func away(_ other: RinkSample?) -> Bool {
+                guard let other, let q = other.point else { return false }
+                let gap = abs(other.time-s.time)
+                return gap <= 0.7 && RinkGeometry.metres(p.x-q.x,p.y-q.y) > 1.5+9*gap
+            }
+            return away(focus.samples.last { $0.time <= s.time && $0.point != nil })
+                && away(focus.samples.first { $0.time > s.time && $0.point != nil })
+        }
+        return result
+    }
+
+    /// Everybody on the ice, in picture coordinates.
+    func picturePlay(boxes: [PlayerBox], start: Double, end: Double, color: JerseyColor, timeline: IceTimeline) -> RinkPlay {
+        timeline.withoutBench(synchronizedPlay(boxes:boxes,start:start,end:end,color:color,imageSpace:true),
+                              keeping:Set((imageEdits?.tokens ?? []).map(\.id)))
+    }
+
     func onIce(boxes: [PlayerBox], start: Double, end: Double, color: JerseyColor,
                timeline: IceTimeline, demo: Bool) -> RinkPlay {
         guard !demo else { return actual }
-        let source = synchronizedPlay(boxes:boxes,start:start,end:end,color:color,imageSpace:true)
+        let source = picturePlay(boxes:boxes,start:start,end:end,color:color,timeline:timeline)
         let normalized = timeline.project(source)
-        var merged = combined(normalized.tokens,with:actual)
+        var merged = combined(normalized.tokens,with:plausible(actual,beside:normalized))
         merged.arrows += normalized.arrows
         return merged
     }

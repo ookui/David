@@ -130,4 +130,12 @@ struct TeammateLinksTests {
                                     time: 1, map: map, size: size) == nil)
         #expect(TeammateLinks.video(play: play, image: play, time: 1.12, map: map, size: size) != nil)
     }
+
+    @Test func hullIsConvexAndKeepsOnlyOuterSkaters() {
+        let points = [CGPoint(x:0,y:0),CGPoint(x:10,y:0),CGPoint(x:10,y:10),CGPoint(x:0,y:10),CGPoint(x:5,y:5)]
+        let hull = TeammateLinks.hull(points)
+        #expect(hull.count == 4)
+        #expect(!hull.contains(CGPoint(x:5,y:5)))
+        #expect(TeammateLinks.hull(Array(points.prefix(2))).count == 2)
+    }
 }

@@ -188,7 +188,8 @@ final class VideoCutInstruction: NSObject, AVVideoCompositionInstructionProtocol
                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { throw VideoExportError.render }
         c.setShadow(offset: CGSize(width: 0, height: -3), blur: 6, color: CGColor(gray: 0, alpha: 0.7))
-        c.setFillColor(red: 0.345, green: 0.906, blue: 0.937, alpha: 1)
+        let gold = PlayPalette.focusRGB
+        c.setFillColor(red: gold.x, green: gold.y, blue: gold.z, alpha: 1)
         c.addPath(CGPath(roundedRect: CGRect(x: 10, y: 12, width: 204, height: 108), cornerWidth: 54, cornerHeight: 54, transform: nil))
         c.fillPath()
         c.setShadow(offset: .zero, blur: 0, color: nil)
@@ -273,13 +274,13 @@ extension VideoCutInstruction {
                                           player: rect.height * centered.extent.height,
                                           tag: scaled.extent.size, bounds: bounds)
             if let line = place.line {
-                let cyan = CIColor(red: 0.345, green: 0.906, blue: 0.937)
+                let gold = CIColor(red: PlayPalette.focusRGB.x, green: PlayPalette.focusRGB.y, blue: PlayPalette.focusRGB.z)
                 let width = max(1.5, scaled.extent.height * 0.07)
                 let shade = CIImage(color: CIColor(red: 0.04, green: 0.1, blue: 0.14, alpha: 0.75))
                     .cropped(to: CGRect(x: line.x - width, y: line.lowerBound, width: 2 * width, height: line.upperBound - line.lowerBound))
-                let stroke = CIImage(color: cyan)
+                let stroke = CIImage(color: gold)
                     .cropped(to: CGRect(x: line.x - width / 2, y: line.lowerBound, width: width, height: line.upperBound - line.lowerBound))
-                let dot = CIImage(color: cyan).cropped(to: CGRect(x: line.x - 1.6 * width, y: line.lowerBound - 1.6 * width,
+                let dot = CIImage(color: gold).cropped(to: CGRect(x: line.x - 1.6 * width, y: line.lowerBound - 1.6 * width,
                                                                   width: 3.2 * width, height: 3.2 * width))
                     .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 0.6])
                 frame = dot.composited(over: stroke.composited(over: shade.composited(over: frame)))

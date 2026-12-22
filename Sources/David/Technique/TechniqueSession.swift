@@ -62,15 +62,7 @@ final class TechniqueLane: ObservableObject {
     }
 
     func stepped(from seconds: Double, by amount: Int) -> Double {
-        if let cursor = track.makeSampleCursor(presentationTimeStamp:ShiftDetector.frameTime(seconds)) {
-            for _ in 0..<3 {
-                guard cursor.stepInPresentationOrder(byCount:Int64(amount)) != 0 else { break }
-                let time = cursor.presentationTimeStamp.seconds
-                let dt = (time - seconds) * (amount < 0 ? -1.0 : 1.0)
-                // Keep actual timestamps across long exposure frames.
-                if time.isFinite, dt > 0.00005 { return min(last, max(start, time)) }
-            }
-        }
+        if let time = track.neighbour(of: seconds, by: amount) { return min(last, max(start, time)) }
         return min(last, max(start, seconds + Double(amount) * interval))
     }
 
@@ -198,6 +190,7 @@ final class TechniqueSession: ObservableObject {
     @Published var error: String?
     @Published var preparing = false
     private var ticker: Task<Void, Never>?
+    private var starter: Task<Void, Never>?
     private var preparation: Task<Void, Never>?
     private var joints = false
     private var detail = true
@@ -254,6 +247,7 @@ final class TechniqueSession: ObservableObject {
 
     func close() {
         ticker?.cancel()
+        starter?.cancel()
         preparation?.cancel()
         preparing = false
         playing = false
@@ -262,11 +256,13 @@ final class TechniqueSession: ObservableObject {
 
     func pause(refresh: Bool = true) {
         ticker?.cancel()
+        starter?.cancel()
         playing = false
         for lane in lanes {
             lane.player.pause()
             if refresh {
                 let time = lane.origin + elapsed
+                lane.player.currentItem?.cancelPendingSeeks()
                 lane.player.seek(to: ShiftDetector.frameTime(time), toleranceBefore: .zero, toleranceAfter: .zero)
                 lane.refresh(at: time, force: true)
             }
@@ -292,6 +288,10 @@ final class TechniqueSession: ObservableObject {
         seek(0)
     }
 
+    /// Resume from the paused frame. The pause leaves an exact seek and a
+    /// close-up decode in flight; starting the clock on top of them froze the
+    /// picture while the timeline kept counting. Finish the seek, preroll,
+    /// then start every lane on one host time.
     func play() {
         guard let primary, span > 0 else { return }
         guard lanes.allSatisfy({ $0.player.currentItem?.status == .readyToPlay }) else {
@@ -301,15 +301,37 @@ final class TechniqueSession: ObservableObject {
         error = nil
         if elapsed >= span - 0.001 { seek(0) }
         ticker?.cancel()
+        starter?.cancel()
         playing = true
-        // Both players use the same host clock, including when the source frame rates differ.
         let rate = Float(rate)
-        let host = CMClockGetTime(CMClockGetHostTimeClock()) + mediaTime(0.1)
-        for lane in lanes {
-            lane.player.setRate(rate, time: mediaTime(lane.origin + elapsed), atHostTime: host)
+        let lanes = self.lanes
+        let from = elapsed
+        for lane in lanes { lane.clearTrace() }
+        starter = Task { [weak self] in
+            for lane in lanes {
+                lane.player.pause()
+                lane.player.currentItem?.cancelPendingSeeks()
+                _ = await lane.player.seek(to: mediaTime(lane.origin + from), toleranceBefore: .zero, toleranceAfter: .zero)
+                guard !Task.isCancelled else { return }
+            }
+            for lane in lanes where lane.player.status == .readyToPlay {
+                _ = await lane.player.preroll(atRate: rate)
+                guard !Task.isCancelled else { return }
+            }
+            guard let self, self.playing, !Task.isCancelled else { return }
+            // Both players use the same host clock, including when the source frame rates differ.
+            let host = CMClockGetTime(CMClockGetHostTimeClock()) + mediaTime(0.05)
+            for lane in lanes {
+                lane.player.setRate(rate, time: .invalid, atHostTime: host)
+            }
+            self.runTicker(primary: primary, rate: rate)
         }
+    }
+
+    private func runTicker(primary: TechniqueLane, rate: Float) {
         ticker = Task { [weak self] in
             var stalled = 0
+            var restarted = false
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(33))
                 guard let self, self.playing, !Task.isCancelled else { return }
@@ -320,6 +342,12 @@ final class TechniqueSession: ObservableObject {
                     return
                 }
                 stalled = abs(delta - self.elapsed) < 0.0001 ? stalled + 1 : 0
+                // One quiet restart before reporting a failure: a decoder
+                // that was busy with the close-up can miss the host time.
+                if stalled == 15 && !restarted {
+                    restarted = true
+                    for lane in self.lanes { lane.player.playImmediately(atRate: rate) }
+                }
                 if stalled > 75 || primary.player.status == .failed || self.reference?.player.status == .failed {
                     self.pause()
                     self.error = "播放中断，请检查录像能否正常播放。"

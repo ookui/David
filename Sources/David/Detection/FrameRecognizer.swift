@@ -41,29 +41,37 @@ extension ShiftDetector {
                                     number: number, color: color, torsos: torsos, conflictsFound: conflictsFound, candidatesFound: candidatesFound)
     }
 
-    static func rinkPeople(_ image:CGImage, initial:[CGRect]) throws -> [CGRect] {
+    /// `far` adds a band of smaller tiles over the far boards, where skaters
+    /// are often under 45 px tall and the full-frame request misses them.
+    static func rinkPeople(_ image:CGImage, initial:[CGRect], far: Bool = false, regular: Bool = true) throws -> [CGRect] {
         var boxes = initial
         let bounds = CGRect(x:0,y:0,width:image.width,height:image.height)
         let W = bounds.width, H = bounds.height
-        for row in [0.25,0.55] {
-            for column in [0.0,0.19,0.38,0.57,0.76] {
+        var tiles: [(x: Double, y: Double, w: Double, h: Double)] = []
+        for row in [0.25,0.55] where regular {
+            for column in [0.0,0.19,0.38,0.57,0.76] { tiles.append((column,row,0.24,0.45)) }
+        }
+        if far {
+            for column in stride(from:0.0, through:0.82, by:0.164) { tiles.append((column,0.24,0.18,0.30)) }
+        }
+        let minimum: Double = far ? 32 : 44
+        for tile in tiles {
                 try Task.checkCancellation()
-                let viewport = CGRect(x:column*W,y:row*H,width:0.24*W,height:0.45*H).integral.intersection(bounds)
-                guard let tile = image.cropping(to:viewport) else { continue }
+                let viewport = CGRect(x:tile.x*W,y:tile.y*H,width:tile.w*W,height:tile.h*H).integral.intersection(bounds)
+                guard let crop = image.cropping(to:viewport) else { continue }
                 let req = VNDetectHumanRectanglesRequest()
                 req.upperBodyOnly = false
-                try VNImageRequestHandler(cgImage:tile).perform([req])
+                try VNImageRequestHandler(cgImage:crop).perform([req])
                 for person in req.results ?? [] where person.confidence >= 0.4 {
                     let local = flipY(person.boundingBox)
                     let box = CGRect(x:(viewport.minX+local.minX*viewport.width)/W,
                                      y:(viewport.minY+local.minY*viewport.height)/H,
                                      width:local.width*viewport.width/W,height:local.height*viewport.height/H).intersection(unit)
-                    guard box.height*H >= 44, box.width*W >= 12, box.height < 0.45 else { continue }
+                    guard box.height*H >= minimum, box.width*W >= 10, box.height < 0.45 else { continue }
                     if let index = boxes.firstIndex(where:{ overlap($0,box) > 0.35 }) {
                         if boxes[index].height < box.height { boxes[index] = box }
                     } else { boxes.append(box) }
                 }
-            }
         }
         return boxes
     }

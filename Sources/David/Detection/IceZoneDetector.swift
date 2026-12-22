@@ -22,15 +22,32 @@ struct IceZoneSample: Codable, Equatable, Sendable {
     /// Background displacement since the preceding decoded sample. A missing
     /// shift means no reliable match, not a stationary camera.
     var cameraShift: CGPoint? = nil
+    /// Direction of a calibrated camera; see `IceCoverage.rig`.
+    var pose: RinkPose? = nil
+}
+
+struct IceSurvey: Sendable {
+    var samples: [IceZoneSample] = []
+    var rig: RinkRig? = nil
+    var shape: Double? = nil
 }
 
 enum IceZoneDetector {
+    static let interval = 0.25
+
     static func detect(url: URL, start: Double, end: Double) async throws -> [IceZoneSample] {
-        guard start.isFinite, end.isFinite, start >= 0, end > start else { return [] }
+        try await survey(url: url, start: start, end: end).samples
+    }
+
+    /// Read the marks four times a second, then solve the camera for the whole
+    /// clip at once. `known` is the rig of another clip of the same recording.
+    static func survey(url: URL, start: Double, end: Double, known: RinkRig? = nil,
+                       progress: (@Sendable (Double) -> Void)? = nil) async throws -> IceSurvey {
+        guard start.isFinite, end.isFinite, start >= 0, end > start else { return IceSurvey() }
         try Task.checkCancellation()
         let asset = try await AnalysisMedia.asset(url)
         let limit = min(end, try await asset.load(.duration).seconds)
-        guard limit > start else { return [] }
+        guard limit > start else { return IceSurvey() }
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
         gen.maximumSize = CGSize(width: 960, height: 960)
@@ -42,30 +59,48 @@ enum IceZoneDetector {
         var lastError: Error?
         var decoded = false
         var previous: CameraBackground?
-        var requests = Array(stride(from: start, to: limit, by: 0.5))
+        var marks: [RinkMarks] = []
+        var requests = Array(stride(from: start, to: limit, by: interval))
         // Include the last displayable frame for motion interpolation near the end.
         let tail = limit - 0.04
         if let last = requests.last, tail - last > 0.08 { requests.append(tail) }
-        for t in requests {
+        let times = requests.map { CMTime(seconds: $0, preferredTimescale: 60_000) }
+        var shape: Double?
+        var done = 0
+        for await result in gen.images(for: times) {
             try Task.checkCancellation()
-            let request = CMTime(seconds: t, preferredTimescale: 60_000)
-            do {
-                let frame = try await gen.image(at: request)
-                let pts = frame.actualTime.seconds
+            done += 1
+            if done % 8 == 0 { progress?(Double(done) / Double(times.count)) }
+            switch result {
+            case let .success(requested, image, actual):
+                let t = requested.seconds, pts = actual.seconds
                 let time = pts.isFinite && abs(pts-t) < 0.06 ? pts : t
                 if let last = values.last, time <= last.time { continue }
-                values.append(observation(frame.image, time:time, previous:&previous))
+                var paint = RinkMarks()
+                autoreleasepool { values.append(observation(image, time:time, previous:&previous, marks:&paint)) }
+                marks.append(paint)
+                shape = Double(image.height) / Double(image.width)
                 decoded = true
-            } catch {
+            case let .failure(requested, error):
                 previous = nil
                 lastError = error
-                values.append(IceZoneSample(time:t,zone:.unknown,confidence:0))
+                if let last = values.last, requested.seconds <= last.time { continue }
+                values.append(IceZoneSample(time:requested.seconds,zone:.unknown,confidence:0))
+                marks.append(RinkMarks())
             }
         }
         try Task.checkCancellation()
         // Keep a transient download/decoder failure out of the landmark cache.
         if !decoded, let lastError { throw lastError }
-        return stabilized(values)
+        var survey = IceSurvey(samples: stabilized(values), shape: shape)
+        let frames = zip(values, marks).map { (time: $0.time, marks: $1) }
+        let solved = await Task.detached(priority: .userInitiated) { RinkSolver.solve(frames, known: known) }.value
+        try Task.checkCancellation()
+        if let solved {
+            survey.rig = solved.rig
+            for i in survey.samples.indices { survey.samples[i].pose = solved.poses[i] }
+        }
+        return survey
     }
 
     static func sample(_ samples: [IceZoneSample], at time: Double) -> IceZoneSample? {
@@ -139,10 +174,12 @@ enum IceZoneDetector {
 
     static func observation(_ image: CGImage, time: Double) -> IceZoneSample {
         var previous: CameraBackground?
-        return observation(image, time:time, previous:&previous)
+        var marks = RinkMarks()
+        return observation(image, time:time, previous:&previous, marks:&marks)
     }
 
-    static func observation(_ image: CGImage, time: Double, previous: inout CameraBackground?) -> IceZoneSample {
+    static func observation(_ image: CGImage, time: Double, previous: inout CameraBackground?,
+                            marks: inout RinkMarks) -> IceZoneSample {
         guard let frame = IceFrame(image) else {
             previous = nil
             return IceZoneSample(time:time,zone:.unknown,confidence:0)
@@ -151,6 +188,9 @@ enum IceZoneDetector {
         var value = landmarks(frame,time:time)
         value.cameraShift = previous.flatMap { current.shift(from:$0) }
         previous = current
+        marks = RinkMarks(width:frame.w, height:frame.h, rgba:frame.pixels)
+        // The nets stand on the goal lines: one of them places a half-rink view.
+        marks.goal = frame.goals().first.map { SIMD2(Double($0.x)-0.5,(Double($0.y)-0.5)*marks.shape) }
         value.boards = frame.kickPlate()
         return value
     }

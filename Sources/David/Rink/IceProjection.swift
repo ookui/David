@@ -3,13 +3,16 @@ import Foundation
 /// Landmark observations use the upright image, measured from its top left.
 /// Version separately from the player cache so an existing clip gains landmarks.
 struct IceCoverage: Codable, Equatable {
-    var version = 2
+    // Version 3 solves the camera itself instead of guessing the visible zone.
+    var version = 4
     let start: Double
     let end: Double
     let samples: [IceZoneSample]
+    var rig: RinkRig? = nil
+    var shape: Double? = nil
 
     func covers(_ first: Double, _ last: Double) -> Bool {
-        version == 2 && start <= first && end >= last && !samples.isEmpty
+        version == 4 && start <= first && end >= last && !samples.isEmpty
     }
 }
 
@@ -46,10 +49,13 @@ struct IceMap: Codable, Equatable {
     let depth: CGRect
     let registration: RinkRegistration?
     private let relative: RelativeIceView?
+    /// The solved perspective. It replaces every estimate below.
+    let sight: RinkSight?
 
     init(sample: IceZoneSample?, override: IceZone? = nil,
          depth: CGRect = ShiftDetector.unit, registration: RinkRegistration? = nil,
-         relative: RelativeIceView? = nil) {
+         relative: RelativeIceView? = nil, sight: RinkSight? = nil) {
+        self.sight = registration == nil ? sight : nil
         let kind = override ?? sample?.zone ?? .unknown
         zone = kind
         self.relative = registration == nil ? relative : nil
@@ -63,6 +69,7 @@ struct IceMap: Codable, Equatable {
 
     var title: String {
         if let registration { return registration.fixed ? "已校准 · 固定机位" : "已校准 · 当前帧" }
+        if sight != nil { return "已定位冰面" }
         if relative != nil { return zone == .unknown ? "相对站位 · 区域待定" : zone.title + " · 相对站位" }
         return zone == .unknown ? "区域待定 · 可指定" : zone.title + " · 估算"
     }
@@ -176,16 +183,32 @@ struct IceMap: Codable, Equatable {
             guard let out = registration.transform?.project(p), RinkBoard.onSurface(out) else { return nil }
             return out
         }
+        if let sight { return sight.project(p).flatMap(Self.settled) }
         guard let y = vertical(p.y,inverse:false),
               let x = horizontal(p.x,videoY:p.y,iceY:y,inverse:false) else { return nil }
         return CGPoint(x:x,y:y)
     }
 
+    /// A skate box a few pixels off puts a skater at the far boards slightly
+    /// outside them. Bring that back, but never someone on the near bench.
+    private static func settled(_ p: CGPoint) -> CGPoint? {
+        guard p.x > -0.03, p.x < 1.03, p.y > -0.07, p.y < 1.012 else { return nil }
+        let q = CGPoint(x:min(0.994,max(0.006,p.x)), y:min(0.99,max(0.012,p.y)))
+        if RinkBoard.onSurface(q) { return q }
+        for step in 1...5 {
+            let f = 1 - 0.02*CGFloat(step)
+            let r = CGPoint(x:0.5+(q.x-0.5)*f, y:0.5+(q.y-0.5)*f)
+            if RinkBoard.onSurface(r) { return r }
+        }
+        return nil
+    }
+
     /// The reversible map also covers the stands so that it can be edited.
     /// A tracked foot there must not be squeezed onto the edge of the rink.
     func projectOnIce(_ p: CGPoint) -> CGPoint? {
-        guard (0...1).contains(p.x), (0...1).contains(p.y) else { return nil }
-        if registration == nil && behindBoards(p) { return nil }
+        // The skates of somebody close to the camera may be just below the picture.
+        guard (0...1).contains(p.x), (0...1.15).contains(p.y) else { return nil }
+        if registration == nil && sight == nil && behindBoards(p) { return nil }
         guard let result = project(p), RinkBoard.onSurface(result) else { return nil }
         return result
     }
@@ -203,6 +226,7 @@ struct IceMap: Codable, Equatable {
     /// A named area alone supplies neither an origin nor a scale. Check that
     /// the two anchors are on the correct sides and the goal is on the ice.
     var anchored: Bool {
+        if sight != nil { return true }
         guard let goal, let blue, (0...1).contains(goal.x), (0.12...0.88).contains(goal.y),
               projectOnIce(goal) != nil else { return false }
         let span = (blue.x(at:goal.y) - goal.x) * (zone == .right ? -1 : 1)
@@ -213,6 +237,10 @@ struct IceMap: Codable, Equatable {
     /// stays the same. In particular, a missing goal switches to a default
     /// depth and a missing blue line changes the length scale.
     fileprivate func continuous(with next: IceMap) -> Bool {
+        if sight != nil || next.sight != nil {
+            guard let a = sight, let b = next.sight else { return false }
+            return a.rig == b.rig && a.pose.near(b.pose)
+        }
         if relative != nil || next.relative != nil {
             guard zone == next.zone, let a = relative, let b = next.relative else { return false }
             return abs(a.shift.x-b.shift.x) <= 0.16 && abs(a.shift.y-b.shift.y) <= 0.10
@@ -236,6 +264,10 @@ struct IceMap: Codable, Equatable {
 
     func image(_ p: CGPoint) -> CGPoint? {
         if let registration { return registration.imagePoint(for:p) }
+        if let sight {
+            guard let out = sight.image(p), ShiftDetector.unit.contains(out) else { return nil }
+            return out
+        }
         guard let y = vertical(p.y,inverse:true),
               let x = horizontal(p.x,videoY:y,iceY:p.y,inverse:true) else { return nil }
         // Never put a suggested skate route in the stands. A known landmark
@@ -258,12 +290,16 @@ struct IceTimeline: Equatable {
     private let anchoredView: [Bool]
     private let coverageStart: Double?
     private let coverageEnd: Double?
+    let rig: RinkRig?
+    private let shape: Double
 
     init(board: RinkBoard = RinkBoard(), depth: CGRect = ShiftDetector.unit) {
         let ordered = (board.coverage?.samples ?? []).filter { $0.time.isFinite }.sorted { $0.time < $1.time }
         samples = IceCameraTrack.bridge(ordered)
         coverageStart = board.coverage?.start
         coverageEnd = board.coverage?.end
+        rig = board.coverage?.rig
+        shape = board.coverage?.shape ?? 9.0/16
         area = board.area
         self.depth = depth
         setups = board.calibrations.sorted { $0.time < $1.time }
@@ -314,6 +350,50 @@ struct IceTimeline: Equatable {
         return lo
     }
 
+    /// The camera direction between two solved frames a quarter second apart.
+    func sight(at time: Double) -> RinkSight? {
+        guard let rig, time.isFinite, !samples.isEmpty else { return nil }
+        let i = firstAfter(time + 1e-6) - 1
+        func one(_ k: Int, within limit: Double) -> RinkSight? {
+            guard samples.indices.contains(k), let pose = samples[k].pose, abs(samples[k].time-time) <= limit else { return nil }
+            return RinkSight(rig:rig,pose:pose,shape:shape)
+        }
+        if samples.indices.contains(i), samples.indices.contains(i+1),
+           let a = samples[i].pose, let b = samples[i+1].pose,
+           samples[i+1].time - samples[i].time <= 0.62, a.near(b) {
+            let f = (time-samples[i].time) / (samples[i+1].time-samples[i].time)
+            return RinkSight(rig:rig,pose:a.mixed(b,min(1,max(0,f))),shape:shape)
+        }
+        let edge = i < 0 || i == samples.count-1
+        return one(i,within:edge ? 0.3 : 0.07) ?? one(i+1,within:edge ? 0.3 : 0.07)
+    }
+
+    /// Leave out people behind the boards on the camera's side. The benches are
+    /// there: a substitute leaning over the boards wears the same shirt, stands
+    /// just as tall and appears lower in the picture than the ice behind him.
+    /// Only the calibrated position tells him from a skater. Corrections made
+    /// by hand and the followed player always stay.
+    func withoutBench(_ play: RinkPlay, keeping: Set<UUID> = []) -> RinkPlay {
+        guard let rig else { return play }
+        var result = play
+        result.tokens = play.tokens.compactMap { token in
+            guard token.role != .focus, !keeping.contains(token.id) else { return token }
+            let beyond = token.samples.map { s -> Double? in
+                guard let p = s.point, let m = sight(at:s.time)?.metres(p) else { return nil }
+                return m.y-rig.width
+            }
+            let known = beyond.compactMap { $0 }.sorted()
+            guard !known.isEmpty else { return token }
+            // Skaters at the boards have their feet more than half a metre inside.
+            guard known[known.count/2] <= -0.35 else { return nil }
+            guard known[known.count-1] > 0.3 else { return token }
+            var kept = token
+            kept.samples = zip(token.samples,beyond).filter { ($0.1 ?? 0) <= 0.3 }.map(\.0)
+            return kept
+        }
+        return result
+    }
+
     /// Route judgements require a continuous calibration or corroborated
     /// landmarks. A single frame, a manual area or stale extrapolation cannot
     /// establish the player's direction of travel.
@@ -323,6 +403,7 @@ struct IceTimeline: Equatable {
            setup.fixed || abs(time - setup.time) < 0.001 {
             return setup.fixed && setup.transform != nil
         }
+        if sight(at:time) != nil { return true }
         let i = firstAfter(time + 1e-6) - 1
         if intervals.indices.contains(i), intervals[i] == .anchored { return true }
         // The first/last decoded image may be a frame inside the requested
@@ -339,6 +420,9 @@ struct IceTimeline: Equatable {
         let match = last.flatMap { item -> RinkRegistration? in
             guard !item.image.isEmpty, item.fixed || (!continuous && abs(time-item.time) < 0.001) else { return nil }
             return item
+        }
+        if match == nil, let sight = sight(at:time) {
+            return IceMap(sample:IceZoneDetector.sample(samples,at:time),depth:depth,sight:sight)
         }
         let i = firstAfter(time) - 1
         if match == nil, let relative {
@@ -363,6 +447,7 @@ struct IceTimeline: Equatable {
 
     var visible: CGRect {
         if setups.contains(where: { $0.fixed }) { return IceZone.full.visibleIce }
+        if rig != nil { return IceZone.full.visibleIce }
         if let area { return area.visibleIce }
         if let relative {
             return relative.zone == .unknown || anchoredView.contains(true) ? IceZone.full.visibleIce : relative.zone.visibleIce

@@ -134,13 +134,13 @@ struct StageList: View {
             Text("沿用上一段的球权。若球权发生变化，请在这里改选。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }
-        if !stage.isFilm { row(stage.reliableIce ? "实际跑位" : "画面定位",stage.observation,StageDrawing.actualColor) }
+        if !stage.isFilm { row(stage.reliableIce ? "实际跑位" : "画面定位",stage.observation,PlayPalette.focusDeep) }
         if let assessment = stage.assessment, verdict == nil {
             row(assessment.judgment.rawValue,assessment.basis,.primary)
             row(assessment.judgment == .check ? "回看重点" : "下一步",assessment.cue,.secondary)
         }
         if !stage.suggested.isEmpty {
-            row("参考路线",stage.comparison + (verdict == nil ? stage.reason : ""),Color(red:0.78,green:0.52,blue:0))
+            row("参考路线",stage.comparison + (verdict == nil ? stage.reason : ""),PlayPalette.suggestion)
         } else if stage.assessment?.judgment == .adjust && verdict == nil {
             Text("当前画面没有可核对的安全路线，仅提示调整方向。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -166,7 +166,7 @@ struct StageList: View {
                     }
                 }
                 .buttonStyle(.link)
-                .help(action.video.isEmpty ? "定格查看这个动作" : "定格查看金色建议路线")
+                .help(action.video.isEmpty ? "定格查看这个动作" : "定格查看紫色建议路线")
                 Text(action.reason).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                 Text(action.cue).fontWeight(.medium).foregroundStyle(.teal).fixedSize(horizontal:false,vertical:true)
                 if action.video.isEmpty {

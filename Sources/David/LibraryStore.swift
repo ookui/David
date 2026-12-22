@@ -240,7 +240,7 @@ final class LibraryStore: ObservableObject {
         switch section {
         case .library: return true
         case .growth: return !archive.matches.isEmpty
-        case .rink, .simulate, .coach: return current != nil && current?.kind != .practice
+        case .simulate, .coach: return current != nil && current?.kind != .practice
         default: return current != nil
         }
     }
@@ -669,6 +669,28 @@ final class LibraryStore: ObservableObject {
         if favorite || bounds != nil { enqueueExport(game.id, clips: [new.id], explicit:true) }
         return new
     }
+    /// Clips tracked by an earlier version lost the player behind others.
+    /// Fill those passages once, without touching any chosen position.
+    @discardableResult
+    func followCovered(_ gameID: UUID, _ clipID: UUID) async -> Highlight? {
+        func live() -> Highlight? { archive.matches.first { $0.id == gameID }?.clips.first { $0.id == clipID } }
+        guard readFailure == nil, let game = archive.matches.first(where: { $0.id == gameID }), !game.demo,
+              let clip = live(), clip.coveredPass != ShiftDetector.coveredVersion, clip.status != .excluded,
+              // A track that can still be undone is new and has had this search.
+              undoBoxes[clipID] == nil, clip.boxes.count > 8,
+              let movie = game.playbackSource(clip), movie.available,
+              let asset = try? await AnalysisMedia.asset(movie.url),
+              let profile = try? await game.kitProfile(),
+              let boxes = try? await ShiftDetector.followCovered(in: asset, boxes: clip.boxes, profile: profile),
+              !Task.isCancelled, undoBoxes[clipID] == nil, live()?.boxes == clip.boxes else { return live() }
+        update(gameID) { game in
+            guard let i = game.clips.firstIndex(where: { $0.id == clipID }) else { return }
+            game.clips[i].boxes = boxes
+            game.clips[i].coveredPass = ShiftDetector.coveredVersion
+        }
+        return live()
+    }
+
     func checkSavedTrack(_ game: Match, movie: MovieSource, clip: Highlight) async {
         guard !game.demo, busy == nil, readFailure == nil, undoBoxes[clip.id] == nil,
               let suspect = clip.suspectedSwitch, let asset = try? await AnalysisMedia.asset(movie.url) else { return }
@@ -767,6 +789,7 @@ final class LibraryStore: ObservableObject {
             owner.extendTrackedRange(bounds)
         }
         owner.boxes = boxes
+        owner.coveredPass = ShiftDetector.coveredVersion
         owner.modified = true
         if owner.decision == nil { owner.decision = seed?.time }
         if confirm {

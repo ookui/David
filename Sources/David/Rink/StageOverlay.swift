@@ -172,8 +172,8 @@ struct StageVideoOverlay: View {
 }
 
 enum StageDrawing {
-    static let actualColor = Color(red:0.02, green:0.55, blue:0.49)
-    static let suggestedColor = Color(red:1, green:0.74, blue:0.06)
+    static let actualColor = PlayPalette.focus
+    static let suggestedColor = PlayPalette.suggestion
     private static let ink = Color(red:0.05, green:0.14, blue:0.21)
 
     static func draw(_ context: inout GraphicsContext, stage: ReviewStage, time: Double, layout: IceLayout) {
@@ -208,15 +208,15 @@ enum StageDrawing {
         }
         layer.clip(to:clip,style:FillStyle(eoFill:true))
 
-        func stroke(_ path: Path, color: Color, dash: [CGFloat], alpha: Double) {
-            var style = StrokeStyle(lineWidth:4.6*scale,lineCap:.round,lineJoin:.round,dash:dash)
+        func stroke(_ path: Path, color: Color, dash: [CGFloat], alpha: Double, width: CGFloat = 2.6) {
+            var style = StrokeStyle(lineWidth:(width+1.6)*scale,lineCap:.round,lineJoin:.round,dash:dash)
             layer.stroke(path,with:.color(ink.opacity(0.68*alpha)),style:style)
-            style.lineWidth = 2.6*scale
+            style.lineWidth = width*scale
             layer.stroke(path,with:.color(color.opacity(alpha)),style:style)
         }
 
         let dash: [CGFloat] = [7*scale,5*scale]
-        stroke(actual,color:actualColor,dash:[],alpha:1)
+        stroke(actual,color:actualColor,dash:[],alpha:0.9,width:1.7)
         var tip = proposed?.tip
         if let b = forecast.last, let a = forecast.dropLast().reversed().first(where: {
             hypot(b.x-$0.x,b.y-$0.y) >= 3

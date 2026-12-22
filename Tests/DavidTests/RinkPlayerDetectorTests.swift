@@ -54,9 +54,13 @@ struct RinkPlayerDetectorTests {
         #expect(left.samples.count == 8)
         #expect((right.samples.last?.point?.x ?? 0) > 0.68)
         #expect((left.samples.last?.point?.x ?? 1) < 0.32)
-        #expect(left.position(at: 4, proposed: false) == nil)
+        // One missed sample beside the other skater is bridged for display
+        // because the path resumes exactly where it was heading.
+        let hidden = try #require(left.position(at: 4, proposed: false)?.point)
+        #expect(abs(hidden.x - 0.5) < 0.01)
         #expect(left.position(at: 4.375, proposed: false)?.point != nil)
-        #expect(left.trail(at: 4.25, proposed: false).count == 1)
+        // Tactical snapshots still never see a guessed position.
+        #expect(left.position(at: 4.1, proposed: false, causal: true) == nil)
     }
 
     @Test func cameraShiftsAndTeamChanges() throws {
@@ -120,5 +124,169 @@ struct RinkPlayerDetectorTests {
         #expect(try uniform(red:0.57,green:0.55,blue:0.58,own:.blue) == .opponent)
         #expect(try uniform(red:0.57,green:0.55,blue:0.58,own:.white) == .teammate)
         #expect(try uniform(red:0.09,green:0.12,blue:0.22,own:.any) == .unknown)
+    }
+
+    @Test func shortLossKeepsIdentityAndBridgesTheDisplay() throws {
+        var linker = RinkPlayerDetector.Linker()
+        // Three detections in a row are missed with nobody nearby.
+        for i in 0...8 {
+            linker.add((3...5).contains(i) ? [] : [person(0.2 + Double(i)*0.01)], time: Double(i)/4)
+        }
+        let paths = linker.tokens()
+        try #require(paths.count == 1)
+        let path = try #require(paths.first)
+        #expect(path.samples.count == 6)
+        #expect(path.position(at: 1.0, proposed: false)?.point != nil)
+    }
+
+    @Test func fragmentsOfOnePathAreJoinedButNeverAcrossACutOrTeam() throws {
+        var linker = RinkPlayerDetector.Linker()
+        // Hidden for two seconds, then seen again further along the same line.
+        for i in 0...13 {
+            linker.add((4...10).contains(i) ? [] : [person(0.2 + Double(i)*0.01)], time: Double(i)/4)
+        }
+        #expect(linker.tokens().count == 1)
+        #expect(linker.tokens().first?.samples.count == 7)
+        #expect(linker.tokens().first?.samples.last?.time == 3.25)
+        // The long gap is not drawn as a glide.
+        #expect(linker.tokens().first?.position(at: 2.0, proposed: false) == nil)
+
+        var cut = RinkPlayerDetector.Linker()
+        for i in 0...12 { cut.add((4...9).contains(i) ? [] : [person(0.2)], time: Double(i)/4, cut: i == 10) }
+        #expect(cut.tokens().count == 2)
+
+        var teams = RinkPlayerDetector.Linker()
+        for i in 0...12 {
+            teams.add((4...9).contains(i) ? [] : [person(0.2, role: i < 4 ? .teammate : .opponent)], time: Double(i)/4)
+        }
+        #expect(Set(teams.tokens().map(\.role)) == [.teammate, .opponent])
+    }
+
+    @Test func hiddenSkatesContinueButNeverStartAPath() {
+        var hidden = person(0.5)
+        hidden.hasSkates = false
+        var linker = RinkPlayerDetector.Linker()
+        linker.add([person(0.3)], time: 0)
+        linker.add([person(0.31)], time: 0.25)
+        linker.add([person(0.32), hidden], time: 0.5)
+        linker.add([{ var p = person(0.33); p.hasSkates = false; return p }(), hidden], time: 0.75)
+        let paths = linker.tokens()
+        #expect(paths.count == 1)
+        #expect(paths.first?.samples.count == 4)
+    }
+
+    @Test func smoothingRemovesJitterWithoutBendingAStraightRun() {
+        var samples: [RinkSample] = []
+        for i in 0..<12 {
+            let jitter = i.isMultiple(of: 2) ? 0.006 : -0.006
+            samples.append(RinkSample(time: Double(i)/12, point: CGPoint(x: 0.2 + Double(i)*0.01, y: 0.5 + jitter),
+                                      detected: true))
+        }
+        let smooth = TrackSmoothing.smoothed(samples, role: .focus)
+        let inner = smooth[3..<9].compactMap(\.point)
+        #expect(inner.allSatisfy { abs($0.y - 0.5) < 0.003 })
+        // A straight line stays where it was, including at the ends.
+        for (a, b) in zip(samples, smooth) { #expect(abs((a.point?.x ?? 0) - (b.point?.x ?? 1)) < 0.0005) }
+        var broken = samples
+        broken[6].breakBefore = true
+        broken[6].point = CGPoint(x: 0.8, y: 0.2)
+        let split = TrackSmoothing.smoothed(broken, role: .focus)
+        #expect(abs((split[5].point?.x ?? 0) - 0.25) < 0.003)
+    }
+
+    @Test func aSprintSeenForTheFirstTimeIsOnePath() throws {
+        // A body length and a half per quarter second, as on a breakaway.
+        var linker = RinkPlayerDetector.Linker()
+        let h = 0.065
+        for i in 0...6 {
+            let x = 0.75 - 0.055*Double(i)
+            linker.add([RinkPlayerDetector.Observation(rect: CGRect(x: x-0.012, y: 0.55-h, width: 0.024, height: h), role: .opponent,
+                                                       shirt: SIMD3(repeating: 0.8), helmet: SIMD3(0.7,0.6,0.1))], time: Double(i)/4)
+        }
+        let paths = linker.tokens()
+        #expect(paths.count == 1)
+        #expect(paths.first?.samples.count == 7)
+    }
+
+    @Test func perspectiveTellsTwoPeopleInOneBox() {
+        var view = RinkPlayerDetector.Perspective()
+        func body(_ x: Double, _ foot: Double, _ scale: Double = 1) -> CGRect {
+            let h = 0.4*(foot-0.42)*scale
+            return CGRect(x: x-0.1*h, y: foot-h, width: 0.24*h, height: h)
+        }
+        view.learn([body(0.2,0.56), body(0.3,0.62), body(0.5,0.66), body(0.8,0.93)])
+        #expect(abs((view.height(skates: 0.66) ?? 0) - 0.096) < 0.01)
+        // The box of both reaches from the far head to the near skates.
+        let far = body(0.40,0.60), near = body(0.415,0.66), both = far.union(near)
+        let kept = RinkPlayerDetector.separate([both, near], perspective: view, aspect: 16.0/9)
+        #expect(kept == [near])
+        // Legs cut out by a window edge are not a second person.
+        let legs = CGRect(x: near.minX, y: near.midY, width: near.width, height: near.height/2)
+        #expect(RinkPlayerDetector.separate([near, legs], perspective: view, aspect: 16.0/9) == [near])
+        // Somebody whose skates are below the picture.
+        let foot = view.skates(top: 0.82) ?? 0
+        #expect(foot > 0.98 && foot < 1.06)
+    }
+
+    /// Skaters far enough apart that nobody is confused with a neighbour.
+    private func followed(_ people: [(role: (Int) -> RinkRole, chest: Double, still: Bool)], darkest: Double = 0.05) -> [RinkToken] {
+        var linker = RinkPlayerDetector.Linker()
+        for i in 0..<12 {
+            linker.add(people.enumerated().map { k, one in
+                var p = person(0.08+0.15*Double(k)+(one.still ? 0 : 0.01*Double(i)), role: one.role(i))
+                p = Person(rect: p.rect, role: p.role, shirt: SIMD3(repeating: one.chest), helmet: p.helmet)
+                p.chest = one.chest
+                p.darkest = darkest
+                return p
+            }, time: Double(i)/4)
+        }
+        return linker.tokens().sorted { ($0.samples[0].point?.x ?? 0) < ($1.samples[0].point?.x ?? 0) }
+    }
+
+    @Test func unclearShirtsAreDecidedByComparingWithBothTeams() {
+        let paths = followed([({ _ in .teammate },0.17,false),({ _ in .teammate },0.2,false),
+                              ({ _ in .opponent },0.58,false),({ _ in .opponent },0.62,false),
+                              // White with a large black number: mostly read as ours.
+                              ({ $0 % 3 == 0 ? .unknown : .teammate },0.5,false)])
+        #expect(paths.map(\.role) == [.teammate,.teammate,.opponent,.opponent,.opponent])
+        // Every single frame agrees and the shirt is only half as bright.
+        let edge = followed([({ _ in .teammate },0.17,false),({ _ in .teammate },0.2,false),
+                             ({ _ in .opponent },0.58,false),({ _ in .opponent },0.62,false),({ _ in .teammate },0.42,false)])
+        #expect(edge.last?.role == .teammate)
+        // Somebody no single frame could place is left open.
+        let official = followed([({ _ in .teammate },0.17,false),({ _ in .teammate },0.2,false),
+                                 ({ _ in .opponent },0.58,false),({ _ in .opponent },0.62,false),({ _ in .unknown },0.5,false)])
+        #expect(official.last?.role == .unknown)
+        // One team alone gives nothing to compare with.
+        let alone = followed([({ _ in .teammate },0.17,false),({ _ in .teammate },0.2,false),({ _ in .unknown },0.6,false)])
+        #expect(alone.count == 3 && alone.last?.role == .unknown)
+    }
+
+    @Test func aGoalPostIsNotASkater() {
+        let teams: [(role: (Int) -> RinkRole, chest: Double, still: Bool)] = [
+            ({ _ in .teammate },0.17,false),({ _ in .teammate },0.2,true),({ _ in .opponent },0.58,false),({ _ in .opponent },0.62,true)]
+        // It never moves and no frame shows either team's shirt.
+        #expect(followed(teams+[({ _ in .unknown },0.5,true)]).count == 4)
+        // Players who stand still wear a shirt and stay.
+        #expect(followed(teams).count == 4)
+    }
+
+    @Test func reflectionsInTheGlassAreNotPeople() {
+        #expect(followed([({ _ in .opponent },0.5,false)],darkest:0.45).isEmpty)
+        #expect(followed([({ _ in .opponent },0.5,false)],darkest:0.2).count == 1)
+    }
+
+    @Test func somebodyFoundBesideOurPlayerMustLast() {
+        func beside(_ x: Double) -> RinkPlayerDetector.Observation {
+            var p = person(x, role: .opponent)
+            p.hasSkates = false
+            p.beside = true
+            return p
+        }
+        var short = RinkPlayerDetector.Linker(), long = RinkPlayerDetector.Linker()
+        for i in 0..<3 { short.add([beside(0.4)], time: Double(i)/4) }
+        for i in 0..<5 { long.add([beside(0.4)], time: Double(i)/4) }
+        #expect(short.tokens().isEmpty)
+        #expect(long.tokens().count == 1)
     }
 }

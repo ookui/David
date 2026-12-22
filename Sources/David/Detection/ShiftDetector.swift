@@ -49,7 +49,8 @@ extension ShiftDetector {
                 progress(0.8 + 0.2 * (base + fraction) / total)
             }
             let result = refinedPositions(anchors: windows[i].boxes, extra: extra)
-            windows[i].boxes = try await verifyResumptions(in: movie, boxes: result, profile: learned)
+            windows[i].boxes = try await followCovered(in: movie,
+                boxes: try await verifyResumptions(in: movie, boxes: result, profile: learned), profile: learned)
             if let first = windows[i].boxes.first, let last = windows[i].boxes.last {
                 windows[i].start = min(windows[i].start, first.time)
                 windows[i].end = max(windows[i].end, min(right, last.time + 1.0 / 12))
@@ -248,7 +249,8 @@ extension ShiftDetector {
             throw LocalError("未能追踪到相邻画面，已保留原轨迹。请在球员轮廓清晰时重新框选。")
         }
         let result = refinedPositions(anchors: clean, extra: extra)
-        return try await verifyResumptions(in: movie, boxes: result, profile: localProfile)
+        return try await followCovered(in: movie,
+            boxes: try await verifyResumptions(in: movie, boxes: result, profile: localProfile), profile: localProfile)
     }
 
     private static func follow(_ movie: AVAsset, duration: Double, seed: PlayerBox,

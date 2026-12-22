@@ -21,12 +21,33 @@ struct ReviewMedia: Equatable {
     }
 }
 
+/// The time of the picture on screen. It is separate from ReviewPlayback so
+/// that a new frame redraws only the marks over it, not the whole page.
+@MainActor
+final class PlaybackClock: ObservableObject {
+    @Published fileprivate(set) var time = 0.0
+
+    /// Start of the source frame that covers an instant. Marks drawn between
+    /// two frames would slide over a picture that stands still.
+    nonisolated static func frame(at time: Double, every duration: Double, from origin: Double = 0) -> Double {
+        guard duration > 0, time.isFinite else { return time }
+        return origin + ((time - origin) / duration + 0.02).rounded(.down) * duration
+    }
+}
+
 /// Keeps AVFoundation's observers and asynchronous seeks tied to one source.
 /// A seek completion from a previous clip must not start playback in the next.
 @MainActor
 final class ReviewPlayback: ObservableObject {
     let player = AVPlayer()
+    /// Follows every frame. Observe it only from views that draw on the picture.
+    let clock = PlaybackClock()
+    /// For the rest of the page. While playing it moves in steps of `pagePeriod`,
+    /// otherwise it is exact.
     @Published private(set) var position = 0.0
+    /// The exact time, for commands.
+    private(set) var now = 0.0
+    private let pagePeriod: Double
     @Published private(set) var playing = false
     @Published private(set) var available = false
     @Published private(set) var problem: String?
@@ -50,6 +71,44 @@ final class ReviewPlayback: ObservableObject {
 
     private var format: PlaybackFormat?
     private var marker = PlayerMarker()
+    /// Set for a constant frame rate only.
+    private var frameGrid: (origin: Double, duration: Double)?
+    private var lastTick = -Double.infinity
+    private var pageWaiting = false
+
+    init(pagePeriod: Double = 0) { self.pagePeriod = pagePeriod }
+
+    private func show(_ time: Double) {
+        now = time
+        // The display link already chose the frame for the next refresh.
+        let ticking = playing && !seeking && CACurrentMediaTime() - lastTick < 0.1
+        if !ticking, clock.time != time { clock.time = time }
+        guard position != time else { return }
+        guard playing, pagePeriod > 0 else { position = time; return }
+        // The period is in seconds of the reviewer's time, also in slow motion.
+        // Let the marks for this frame reach the screen before the page.
+        guard !pageWaiting, abs(time - position) >= pagePeriod * min(1, speed) - 0.001 else { return }
+        pageWaiting = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pageWaiting = false
+            if self.playing, !self.seeking { self.position = self.now }
+        }
+    }
+
+    /// Called before each screen refresh with the moment it appears. The marks
+    /// then belong to the frame shown by that refresh, not to an earlier one.
+    func willRefresh(at host: CFTimeInterval) {
+        guard playing, !seeking, available, let source, let base = player.currentItem?.timebase,
+              CMTimebaseGetRate(base) > 0 else { return }
+        let time = CMSyncConvertTime(CMTime(seconds: host, preferredTimescale: 1_000_000_000),
+                                     from: CMClockGetHostTimeClock(), to: base).seconds
+        guard time.isFinite else { return }
+        lastTick = CACurrentMediaTime()
+        let frame = frameGrid.map { PlaybackClock.frame(at: time, every: $0.duration, from: $0.origin) } ?? time
+        let shown = source.bounded(min(frame, playbackEnd))
+        if abs(clock.time - shown) > 0.0001 { clock.time = shown }
+    }
 
     /// An empty list means continuous playback. Changing modes while playing
     /// updates the native end time without touching the rate or playhead.
@@ -84,7 +143,7 @@ final class ReviewPlayback: ObservableObject {
         }
         source = media
         self.marker = marker
-        position = media.bounded(time)
+        show(media.bounded(time))
         readFrameRate = Task { [weak self] in
             do {
                 let asset = try await AnalysisMedia.asset(media.url)
@@ -98,6 +157,8 @@ final class ReviewPlayback: ObservableObject {
                 if format.rate.isFinite, format.rate > 0 { self.frameDuration = 1 / Double(format.rate) }
                 self.videoTrack = track
                 self.format = format
+                self.frameGrid = await track.constantFrames(rate: Double(format.rate))
+                guard !Task.isCancelled else { return }
                 item.videoComposition = try format.composition(for:self.marker)
                 self.observe(item)
                 self.player.replaceCurrentItem(with:item)
@@ -117,7 +178,7 @@ final class ReviewPlayback: ObservableObject {
                     case .readyToPlay:
                         if !self.available {
                             self.available = true
-                            self.seek(self.position, resume: self.playing)
+                            self.seek(self.now, resume: self.playing)
                         }
                     case .failed:
                         self.fail(item)
@@ -169,10 +230,13 @@ final class ReviewPlayback: ObservableObject {
     }
 
     private func applyBounds(_ item: AVPlayerItem, _ media: ReviewMedia) {
-        playbackEnd = media.playbackEnd(from: position, stageEnds: playing ? stageEnds : [])
+        playbackEnd = media.playbackEnd(from: now, stageEnds: playing ? stageEnds : [])
         let limit = CMTime(seconds: playbackEnd, preferredTimescale: 60_000)
         if item.forwardPlaybackEndTime != limit { item.forwardPlaybackEndTime = limit }
-        item.reversePlaybackEndTime = CMTime(seconds: media.start, preferredTimescale: 60_000)
+        // Setting either limit, even to the same value, makes AVFoundation tear
+        // down and rebuild its decoders. The picture then stops and catches up.
+        let first = CMTime(seconds: media.start, preferredTimescale: 60_000)
+        if item.reversePlaybackEndTime != first { item.reversePlaybackEndTime = first }
     }
 
     private func fail(_ item: AVPlayerItem) {
@@ -186,8 +250,7 @@ final class ReviewPlayback: ObservableObject {
         let time = player.currentTime().seconds
         if time.isFinite {
             if playing, time >= playbackEnd - 0.0001 { reachedEnd(); return }
-            let clamped = source.bounded(time)
-            if position != clamped { position = clamped }
+            show(source.bounded(time))
         }
     }
 
@@ -197,7 +260,7 @@ final class ReviewPlayback: ObservableObject {
             seek(source.start, resume: true)
         } else {
             pause()
-            position = playbackEnd
+            show(playbackEnd)
         }
     }
 
@@ -210,7 +273,7 @@ final class ReviewPlayback: ObservableObject {
     func toggle() {
         guard let source, available, let item = player.currentItem else { return }
         if playing { pause(); return }
-        if position >= source.end - 0.001 {
+        if now >= source.end - 0.001 {
             seek(source.start, resume: true)
         } else {
             playing = true
@@ -225,13 +288,16 @@ final class ReviewPlayback: ObservableObject {
         guard let source else { return }
         playing = resume
         player.pause()
-        position = source.bounded(time)
+        lastTick = -.infinity
+        now = source.bounded(time)
+        clock.time = now
+        position = now
         guard available, let item = player.currentItem else { return }
         revision &+= 1
         let expected = revision
         seeking = true
         applyBounds(item, source)
-        let destination = ShiftDetector.frameTime(position)
+        let destination = ShiftDetector.frameTime(now)
         player.seek(to: destination, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             DispatchQueue.main.async {
                 guard let self, expected == self.revision else { return }
@@ -250,25 +316,15 @@ final class ReviewPlayback: ObservableObject {
         guard available, let source else { return }
         pause()
         let backwards = direction < 0
-        guard backwards ? position > source.start : position < source.end else { return }
+        guard backwards ? now > source.start : now < source.end else { return }
         // Paused AVPlayerItem.step does not reliably publish time jumps.
         // Read the sample timestamps so both the overlay and video seek to
         // the actual next frame, including variable-frame-rate footage.
-        let current = ShiftDetector.frameTime(position)
-        if let cursor = videoTrack?.makeSampleCursor(presentationTimeStamp: current) {
-            // AVPlayer and the track can round their times differently. Skip
-            // a repeated timestamp, but accept a long frame in a VFR movie.
-            for _ in 0..<3 {
-                guard cursor.stepInPresentationOrder(byCount: backwards ? -1 : 1) != 0 else { break }
-                let target = cursor.presentationTimeStamp.seconds
-                let moved = (target - position) * (backwards ? -1.0 : 1.0)
-                if target.isFinite, moved > 0.00005 {
-                    seek(target)
-                    return
-                }
-            }
+        if let target = videoTrack?.neighbour(of: now, by: backwards ? -1 : 1) {
+            seek(target)
+            return
         }
-        seek(position + (backwards ? -frameDuration : frameDuration))
+        seek(now + (backwards ? -frameDuration : frameDuration))
     }
 
     func close() {
@@ -280,6 +336,8 @@ final class ReviewPlayback: ObservableObject {
         stageEnds = []
         readFrameRate?.cancel()
         frameDuration = 1 / 30
+        frameGrid = nil
+        lastTick = -.infinity
         videoTrack = nil
         format = nil
         marker = PlayerMarker()
@@ -298,6 +356,61 @@ final class ReviewPlayback: ObservableObject {
         notifications.forEach { NotificationCenter.default.removeObserver($0) }
         readFrameRate?.cancel()
     }
+}
+
+extension AVAssetTrack {
+    /// Phones record at a varying rate; their frames do not sit on a grid.
+    fileprivate func constantFrames(rate: Double) async -> (origin: Double, duration: Double)? {
+        guard rate.isFinite, rate > 0, let (shortest, segments) = try? await load(.minFrameDuration, .segments),
+              shortest.isNumeric, abs(shortest.seconds * rate - 1) < 0.02 else { return nil }
+        let origin = segments.first { !$0.isEmpty }?.timeMapping.target.start.seconds ?? 0
+        return (origin.isFinite ? origin : 0, 1 / rate)
+    }
+}
+
+/// Redraws its content for every video frame and nothing around it.
+struct PlaybackFrame<Content: View>: View {
+    @ObservedObject var clock: PlaybackClock
+    @ViewBuilder let content: (Double) -> Content
+    var body: some View { content(clock.time) }
+}
+
+/// Tells the player about each refresh of the screen this view is on.
+struct RefreshTicker: NSViewRepresentable {
+    let playback: ReviewPlayback
+    let running: Bool
+
+    final class Ticker: NSView {
+        weak var playback: ReviewPlayback?
+        var running = false { didSet { link?.isPaused = !running } }
+        private var link: CADisplayLink?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            let link = displayLink(target: self, selector: #selector(refresh(_:)))
+            link.isPaused = !running
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+        /// The link keeps its target alive until it is invalidated.
+        func stop() { link?.invalidate(); link = nil }
+        @objc private func refresh(_ link: CADisplayLink) { playback?.willRefresh(at: link.targetTimestamp) }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> Ticker {
+        let view = Ticker()
+        view.playback = playback
+        view.running = running
+        return view
+    }
+    func updateNSView(_ view: Ticker, context: Context) {
+        view.playback = playback
+        if view.running != running { view.running = running }
+    }
+    static func dismantleNSView(_ view: Ticker, coordinator: ()) { view.stop() }
 }
 
 /// An AVPlayerLayer-backed view avoids a second set of system transport

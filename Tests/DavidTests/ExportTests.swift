@@ -113,10 +113,10 @@ struct ExportTests {
         }
         let marked = try still(10.5)
         let hidden = try still(12.0)
-        #expect(pixels(marked, x: 144, y: 90, w: 32, h: 24).contains { $0.g > 150 && $0.b > 150 && $0.r < 165 })
+        #expect(pixels(marked, x: 144, y: 90, w: 32, h: 24).contains { $0.r > 200 && $0.g > 150 && $0.b < 130 })
         #expect(!pixels(hidden, x: 144, y: 90, w: 32, h: 24).contains { $0.g > 150 })
         // Center (160, 36) uses the oriented picture, without its side bars.
-        #expect(pixels(marked, x: 144, y: 27, w: 32, h: 18).contains { $0.g > 150 && $0.b > 150 && $0.r < 165 })
+        #expect(pixels(marked, x: 144, y: 27, w: 32, h: 18).contains { $0.r > 200 && $0.g > 150 && $0.b < 130 })
         #expect(!pixels(marked, x: 158, y: 34, w: 4, h: 4).contains { $0.g > 100 })
         #expect(!pixels(hidden, x: 144, y: 27, w: 32, h: 18).contains { $0.g > 150 })
         #expect(pixels(hidden, x: 160, y: 140).first!.r > 140)
@@ -167,10 +167,10 @@ struct ExportTests {
         let a = try await frame.image(at: CMTime(value: 2, timescale: 10)).image
         let b = try await frame.image(at: CMTime(value: 7, timescale: 10)).image
         #expect(a.width == 320 && a.height == 180)
-        // The cyan label belongs over the head, never on the second cut.
-        #expect(pixels(a, x: 64, y: 90, w: 32, h: 24).contains { $0.g > 150 && $0.b > 150 && $0.r < 165 })
+        // The gold label belongs over the head, never on the second cut.
+        #expect(pixels(a, x: 64, y: 90, w: 32, h: 24).contains { $0.r > 200 && $0.g > 150 && $0.b < 130 })
         #expect(!pixels(b, x: 64, y: 90, w: 32, h: 24).contains { $0.g > 150 })
-        #expect(pixels(a, x: 60, y: 26, w: 40, h: 20).contains { $0.g > 140 && $0.b > 140 && $0.r < 175 })
+        #expect(pixels(a, x: 60, y: 26, w: 40, h: 20).contains { $0.r > 190 && $0.g > 140 && $0.b < 140 })
         #expect(!pixels(b, x: 60, y: 26, w: 40, h: 20).contains { $0.g > 140 })
         // A clockwise-rotated movie should have red on top, blue underneath
         // and letterboxing at the sides. Sampling here uses Core Image axes.

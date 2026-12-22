@@ -28,7 +28,8 @@ struct TeammateLinks {
         let side = min(bounds.width,bounds.height)
         let minimum = max(2, side * 0.016)
         var team = [start]
-        for item in placements where item.token.role == .teammate {
+        // The goalkeeper holds a fixed post and would stretch every formation.
+        for item in placements where item.token.role == .teammate && item.token.keeper != true {
             guard let next = vertex(item), !team.contains(where: {
                 $0.id == next.id || hypot($0.screen.x-next.screen.x, $0.screen.y-next.screen.y) <= minimum
             }) else { continue }
@@ -150,40 +151,107 @@ struct TeammateLinks {
         }
     }
 
+    /// Convex outline of the group, counter-clockwise. The tour above decides
+    /// neighbours; the drawing shows the group as one calm shape.
+    static func hull(_ points: [CGPoint]) -> [CGPoint] {
+        let p = points.sorted { $0.x == $1.x ? $0.y < $1.y : $0.x < $1.x }
+        guard p.count > 2 else { return p }
+        func cross(_ o: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            (a.x-o.x)*(b.y-o.y) - (a.y-o.y)*(b.x-o.x)
+        }
+        var lower: [CGPoint] = [], upper: [CGPoint] = []
+        for q in p {
+            while lower.count >= 2 && cross(lower[lower.count-2], lower[lower.count-1], q) <= 0 { lower.removeLast() }
+            lower.append(q)
+        }
+        for q in p.reversed() {
+            while upper.count >= 2 && cross(upper[upper.count-2], upper[upper.count-1], q) <= 0 { upper.removeLast() }
+            upper.append(q)
+        }
+        return Array(lower.dropLast() + upper.dropLast())
+    }
+
+    /// A closed outline with rounded corners. Short sides keep a smaller radius.
+    private static func rounded(_ corners: [CGPoint], radius: CGFloat) -> Path {
+        var path = Path()
+        let n = corners.count
+        guard n >= 3 else { return path }
+        func towards(_ a: CGPoint, _ b: CGPoint, _ d: CGFloat) -> CGPoint {
+            let length = max(0.001, hypot(b.x-a.x, b.y-a.y))
+            let t = min(0.5, d / length)
+            return CGPoint(x: a.x + (b.x-a.x)*t, y: a.y + (b.y-a.y)*t)
+        }
+        for i in 0..<n {
+            let prev = corners[(i+n-1) % n], corner = corners[i], next = corners[(i+1) % n]
+            let entry = towards(corner, prev, radius), exit = towards(corner, next, radius)
+            if i == 0 { path.move(to: entry) } else { path.addLine(to: entry) }
+            path.addQuadCurve(to: exit, control: corner)
+        }
+        path.closeSubpath()
+        return path
+    }
+
     func draw(in context: inout GraphicsContext, bounds: CGRect, video: Bool) {
         let side = min(bounds.width, bounds.height)
-        let scale = min(1.6, max(0.8, side / 440))
-        var lines = Path()
-        var rings = Path()
-        let radius = 11 * scale
+        // Context, not content: hairlines that never outweigh the child's ring.
+        let scale = min(1.25, max(0.85, side / 520))
+        let radius = 9 * scale
+        let points = [origin] + targets
+        // Perspective of the ice in the movie: rings flatten towards the far boards.
         func height(_ point: CGPoint) -> CGFloat {
-            radius * (0.22 + 0.32 * (point.y-bounds.minY) / bounds.height)
+            guard video else { return radius }
+            return radius * (0.30 + 0.30 * (point.y-bounds.minY) / max(1, bounds.height))
         }
+        func ring(_ p: CGPoint, grow: CGFloat = 0) -> CGRect {
+            let w = radius + grow, h = height(p) + grow * height(p) / radius
+            return CGRect(x: p.x-w, y: p.y-h, width: w*2, height: h*2)
+        }
+        /// The child's own ring grows as they approach the camera.
+        func clearance(_ p: CGPoint) -> CGFloat {
+            guard p == origin else { return (video ? 2 : 5) * scale }
+            guard video else { return 9 * scale }
+            let depth = (p.y-bounds.minY) / max(1, bounds.height)
+            return side * (0.015 + 0.10 * max(0, depth - 0.45))
+        }
+        let blue = video ? PlayPalette.teammate : BoardInk.color(BoardInk.teammate)
+
+        // A barely tinted zone for three or more skaters.
+        let outline = Self.hull(points)
+        let shape = outline.count >= 3 ? Self.rounded(outline, radius: 14 * scale) : nil
+        if let shape { context.fill(shape, with: .color(blue.opacity(0.045))) }
+
+        // Lines stop at each skater instead of crossing the markers.
+        var lines = context
+        for p in points {
+            var mask = Path(bounds.insetBy(dx: -40, dy: -40))
+            mask.addEllipse(in: ring(p, grow: clearance(p)))
+            lines.clip(to: mask, style: FillStyle(eoFill: true))
+        }
+        // Neighbours inside the zone, typically the child among teammates,
+        // are linked by a dashed line. Two players or a line get one link.
+        func key(_ a: CGPoint, _ b: CGPoint) -> [CGFloat] {
+            (a.x, a.y) < (b.x, b.y) ? [a.x, a.y, b.x, b.y] : [b.x, b.y, a.x, a.y]
+        }
+        let border = Set(outline.indices.map { key(outline[$0], outline[($0+1) % outline.count]) })
+        var solid = shape ?? Path(), inner = Path()
+        for edge in edges {
+            if shape == nil { solid.move(to: edge.from); solid.addLine(to: edge.to) }
+            else if !border.contains(key(edge.from, edge.to)) { inner.move(to: edge.from); inner.addLine(to: edge.to) }
+        }
+        // A faint light edge keeps the hairline legible over dark jerseys.
+        lines.stroke(solid, with: .color(.white.opacity(0.35)), style: StrokeStyle(lineWidth: 2.0*scale, lineCap: .round, lineJoin: .round))
+        lines.stroke(solid, with: .color(blue.opacity(0.70)), style: StrokeStyle(lineWidth: 0.9*scale, lineCap: .round, lineJoin: .round))
+        lines.stroke(inner, with: .color(blue.opacity(0.55)),
+                     style: StrokeStyle(lineWidth: 0.8*scale, lineCap: .round, dash: [3*scale, 4*scale]))
+
+        // Teammates in the movie get a small flat disc on the ice.
         if video {
             for end in targets {
-                let h = height(end)
-                rings.addEllipse(in: CGRect(x:end.x-radius, y:end.y-h, width:radius*2, height:h*2))
+                let disc = Path(ellipseIn: ring(end))
+                context.fill(disc, with: .color(blue.opacity(0.16)))
+                context.stroke(disc, with: .color(.white.opacity(0.55)), lineWidth: 2.4*scale)
+                context.stroke(disc, with: .color(blue.opacity(0.95)), lineWidth: 1.2*scale)
             }
-        }
-        for edge in edges {
-            let a = edge.from, b = edge.to
-            let dx = b.x - a.x, dy = b.y - a.y
-            func inset(_ p: CGPoint) -> CGFloat {
-                guard video else { return 0 }
-                if p == origin { return side * 0.034 / hypot(dx,dy/0.52) }
-                return 1 / hypot(dx/radius,dy/height(p))
-            }
-            let start = inset(a), end = inset(b)
-            guard start + end < 1 else { continue }
-            lines.move(to: CGPoint(x:a.x+dx*start, y:a.y+dy*start))
-            lines.addLine(to: CGPoint(x:b.x-dx*end, y:b.y-dy*end))
-        }
-        let aqua = Color(red: 0.04, green: 0.76, blue: 0.98)
-        context.stroke(lines, with: .color(Color.reviewNavy.opacity(0.55)), lineWidth: 3 * scale)
-        context.stroke(lines, with: .color(aqua.opacity(0.94)), lineWidth: 1.65 * scale)
-        if video {
-            context.stroke(rings, with: .color(Color.reviewNavy.opacity(0.82)), lineWidth: 3 * scale)
-            context.stroke(rings, with: .color(aqua), lineWidth: 1.65 * scale)
         }
     }
 }

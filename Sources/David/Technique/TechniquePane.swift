@@ -17,7 +17,7 @@ struct TechniquePane: View {
     @TechniqueState private var aligning = false
     @TechniqueState private var draft: TechniqueAngle?
     private var time: Double { lane.origin + elapsed }
-    private var tint: Color { right ? .orange : .mint }
+    private var tint: Color { right ? .cyan : PlayPalette.focus }
     private var snapshot: TechniqueSnapshot? {
         lane.subject.visible(lane.snapshot, at: time, interval: lane.interval, playing: playing)
     }

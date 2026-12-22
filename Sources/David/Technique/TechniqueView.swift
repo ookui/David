@@ -67,10 +67,10 @@ struct TechniqueView: View {
                                     pane(primary, right: false)
                                     if let reference = session.reference { pane(reference, right: true) }
                                 }
-                                .frame(height: max(260, proxy.size.height - 150))
+                                .frame(height: max(260, proxy.size.height - 124))
                                 transport
                             }
-                            checklistPanel.frame(width: 310, height: max(260, proxy.size.height - 150) + 44)
+                            checklistPanel.frame(width: 310, height: max(260, proxy.size.height - 124) + 44)
                         }
                     } else if session.error == nil {
                         ProgressView("读取片段…").frame(maxWidth: .infinity, minHeight: 200)

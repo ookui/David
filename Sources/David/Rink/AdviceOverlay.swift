@@ -75,7 +75,7 @@ enum AdviceDrawing {
         let angle = atan2(b.y - a.y, b.x - a.x)
         let head = min(13, max(5, length * 0.30))
         let ink = Color(red:0.08,green:0.13,blue:0.22)
-        let gold = Color(red:1,green:0.78,blue:0.10)
+        let accent = PlayPalette.suggestion
         var line = Path(), tip = Path()
         let offset = min(inset,length * 0.5)
         line.move(to:CGPoint(x:a.x+offset*cos(angle),y:a.y+offset*sin(angle)))
@@ -84,11 +84,11 @@ enum AdviceDrawing {
             tip.move(to:b)
             tip.addLine(to:CGPoint(x:b.x - head * cos(angle + offset), y:b.y - head * sin(angle + offset)))
         }
-        for (color,w) in [(ink,CGFloat(5.8)), (gold,CGFloat(3.0))] {
+        for (color,w) in [(ink,CGFloat(5.8)), (accent,CGFloat(3.0))] {
             context.stroke(line,with:.color(color),style:StrokeStyle(lineWidth:w,lineCap:.round,dash:pass ? [7,7] : []))
             context.stroke(tip,with:.color(color),style:StrokeStyle(lineWidth:w,lineCap:.round))
         }
-        let title = Text("AI · " + String(label.prefix(12))).font(.system(size:11,weight:.semibold)).foregroundStyle(gold)
+        let title = Text("AI · " + String(label.prefix(12))).font(.system(size:11,weight:.semibold)).foregroundStyle(.white)
         let resolved = context.resolve(title)
         let size = resolved.measure(in:CGSize(width:bounds.width - 22,height:22))
         let half = (size.width + 14)/2

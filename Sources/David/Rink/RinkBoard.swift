@@ -99,7 +99,7 @@ struct RinkSample: Codable, Equatable {
 
     func maxGap(for role: RinkRole) -> Double {
         if detected == true && role != .focus {
-            return bridgedUntil.map { max(0.40, min(0.59, $0 - time) + 1e-6) } ?? 0.40
+            return bridgedUntil.map { max(0.40, min(1.05, $0 - time) + 1e-6) } ?? 0.40
         }
         return registration != nil || detected == true ? 0.145 : (role == .puck ? 0.65 : 2)
     }
@@ -115,6 +115,8 @@ struct RinkToken: Codable, Equatable, Identifiable {
     var id: UUID
     var role: RinkRole
     var samples: [RinkSample] = []
+    /// A goalkeeper stays out of the formation. nil until read or corrected.
+    var keeper: Bool? = nil
 
     init(role: RinkRole) {
         self.id = role == .focus ? Self.hero : role == .puck ? Self.puck : UUID()
@@ -213,6 +215,16 @@ struct RinkPlay: Codable, Equatable {
             player.samples = [sample]
             tokens.append(player)
         }
+    }
+
+    /// For the formation only: when our player is hidden for a moment, hold
+    /// their last place so that the whole shape does not blink off and on.
+    func keepingFocus(at t: Double) -> RinkPlay {
+        guard let i = tokens.firstIndex(where: { $0.role == .focus }),
+              let p = tokens[i].lastKnownDuringGap(at: t), let k = tokens[i].lastSampleIndex(at: t) else { return self }
+        var result = self
+        result.tokens[i].samples = [RinkSample(time: t, point: p, registration: tokens[i].samples[k].registration, detected: true)]
+        return result
     }
 
     func snapshot(at t: Double) -> RinkPlay {

@@ -175,7 +175,10 @@ struct ReviewDesk: View {
             if let seek = store.seek { time = seek; store.seek = nil }
             else { time = clip.status == .pending ? clip.keyTime : clip.start }
         }
-        .task(id: clip.id) { await store.checkSavedTrack(game, movie: movie, clip: clip) }
+        .task(id: clip.id) {
+            await store.checkSavedTrack(game, movie: movie, clip: clip)
+            if store.busy == nil, !Task.isCancelled { await store.followCovered(game.id, clip.id) }
+        }
         .confirmationDialog("删除这个片段及其记录？",isPresented:$delete) {
             Button("删除片段",role:.destructive) {
                 let id = clip.id
@@ -202,22 +205,7 @@ struct ReviewDesk: View {
                         ForEach(visible) { item in
                             if let src = game.playbackSource(item) {
                                 Button { store.choose(game,clip:item) } label:{
-                                    VStack(alignment:.leading,spacing:5) {
-                                        Poster(url:src.url,seconds:item.keyTime).frame(width:128,height:68)
-                                            .overlay(alignment:.topTrailing) {
-                                                HStack(spacing:3) {
-                                                    if !item.moments.isEmpty { Text("\(item.moments.count)").font(.caption2.bold()).padding(.horizontal,5).background(.ultraThinMaterial,in:Capsule()) }
-                                                    if item.favorite { Image(systemName:"star.fill").foregroundStyle(.yellow) }
-                                                }.padding(5)
-                                            }.clipShape(RoundedRectangle(cornerRadius:7))
-                                        HStack(spacing:5) {
-                                            Circle().fill(item.status.color).frame(width:7,height:7)
-                                            Text(src.label).lineLimit(1)
-                                            Spacer()
-                                            Text(clock(item.start)).monospacedDigit()
-                                        }.font(.caption)
-                                    }.padding(5).frame(width:138).background(item.id == clip.id ? Color.accentColor.opacity(0.13) : Color.clear,in:RoundedRectangle(cornerRadius:10))
-                                        .overlay(RoundedRectangle(cornerRadius:10).stroke(item.id == clip.id ? Color.accentColor : .clear,lineWidth:1.5))
+                                    ClipCard(source:src,item:item,selected:item.id == clip.id,points:item.moments.count)
                                 }.buttonStyle(.plain).help("\(item.status.rawValue) · \(item.topicLabel)").id(item.id)
                             }
                         }

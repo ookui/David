@@ -39,7 +39,7 @@ enum SkateRing {
     private static let texture: CGImage? = {
         guard let canvas = bitmap(width: Int(bounds.width), height: Int(bounds.height)) else { return nil }
         let outside = bounds.insetBy(dx: 18, dy: 19)
-        let inside = bounds.insetBy(dx: 38, dy: 38).offsetBy(dx: 0, dy: 4)
+        let inside = bounds.insetBy(dx: 46, dy: 43).offsetBy(dx: 0, dy: 4)
         let band = CGMutablePath()
         band.addEllipse(in: outside)
         band.addEllipse(in: inside)
@@ -56,14 +56,14 @@ enum SkateRing {
         canvas.strokePath()
         canvas.addPath(band)
         canvas.clip(using: .evenOdd)
-        let stops: [CGFloat] = [0.62, 1.00, 1.00, 1,
-                                0.11, 0.91, 0.99, 1,
-                                0.23, 0.79, 0.92, 0.95]
+        let stops: [CGFloat] = [1.00, 0.89, 0.42, 1,
+                                1.00, 0.76, 0.10, 1,
+                                0.97, 0.66, 0.05, 0.95]
         guard let gradient = CGGradient(colorSpace: space, colorComponents: stops,
                                         locations: [0.12, 0.43, 0.87], count: 3) else { return nil }
         canvas.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: bounds.height),
                                   options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-        canvas.setStrokeColor(red: 0.91, green: 1, blue: 1, alpha: 0.60)
+        canvas.setStrokeColor(red: 1, green: 0.97, blue: 0.82, alpha: 0.60)
         canvas.setLineWidth(5)
         canvas.strokeEllipse(in: outside.insetBy(dx: 1, dy: 1))
         return canvas.makeImage()
