@@ -74,7 +74,7 @@ enum AIHTTPClient {
     static func parse(_ data: Data, provider: AIProvider, status: Int) throws -> String {
         guard (200...299).contains(status) else {
             // Some providers echo partial credentials or sections of the request in error messages.
-            let message: String
+            let message: LocalizedText
             switch status {
             case 300...399: message = "接口返回重定向，请填写目标服务的 HTTPS 根地址。"
             case 400, 422: message = "请检查模型名称、图像支持和请求格式。"
@@ -85,7 +85,7 @@ enum AIHTTPClient {
             case 500...599: message = "服务暂时不可用，请稍后重试。"
             default: message = "服务请求失败。"
             }
-            throw AIConnectionError("\(provider.rawValue) 返回 HTTP \(status)。\(message)")
+            throw AIConnectionError("\(provider.rawValue) 返回 HTTP \(status)。", reason: message)
         }
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? Object else {
             throw AIConnectionError("服务返回格式有误，请检查接口地址。")

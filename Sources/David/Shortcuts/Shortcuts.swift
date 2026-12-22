@@ -1,11 +1,12 @@
 import SwiftUI
 import AppKit
 
-/// Every keyboard command in David. The menu bar "操作" menu, the shortcut
-/// overview and the pages all read this one table.
+/// Every playback, tactics, review and clip command. The menu bar, the
+/// shortcut settings and overview and the pages all read this one table.
 enum DavidCommand: String, CaseIterable, Identifiable {
     case playPause, frameBack, frameForward, back5, forward5, slower, faster
     case previousStage, nextStage, playThrough, toggleBoard
+    case syncBack, syncForward
     case mark, askAI, boxSelect, draw, markers
     case setStart, setEnd
     case isPlayer, unclear, notPlayer, pending, confirmNext, nextPending
@@ -14,13 +15,27 @@ enum DavidCommand: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     enum Group: String, CaseIterable {
-        case playback = "播放", tactics = "战术复盘", tools = "画面工具", clip = "剪辑", review = "片段核验", clips = "片段"
+        case playback = "播放", tactics = "战术复盘", technique = "技术复盘", tools = "画面工具", clip = "剪辑", review = "片段核验", clips = "片段"
+
+        var menuTitle: String {
+            let english = switch self {
+            case .playback: "Playback"
+            case .tactics: "Tactical Review"
+            case .technique: "Technique Review"
+            case .tools: "Video Tools"
+            case .clip: "Trim"
+            case .review: "Clip Review"
+            case .clips: "Clips"
+            }
+            return MenuLanguage.current.text(rawValue, english)
+        }
     }
 
     var group: Group {
         switch self {
         case .playPause, .frameBack, .frameForward, .back5, .forward5, .slower, .faster: .playback
         case .previousStage, .nextStage, .playThrough, .toggleBoard: .tactics
+        case .syncBack, .syncForward: .technique
         case .mark, .askAI, .boxSelect, .draw, .markers: .tools
         case .setStart, .setEnd: .clip
         case .isPlayer, .unclear, .notPlayer, .pending, .confirmNext, .nextPending: .review
@@ -41,6 +56,8 @@ enum DavidCommand: String, CaseIterable, Identifiable {
         case .nextStage: "下一阶段"
         case .playThrough: "连续播放（不在段尾暂停）"
         case .toggleBoard: "切换录像 / 白板"
+        case .syncBack: "按本人录像后退一帧"
+        case .syncForward: "按本人录像前进一帧"
         case .mark: "在此刻标记观察点"
         case .askAI: "暂停并向 AI 提问"
         case .boxSelect: "框选球员并追踪"
@@ -60,78 +77,82 @@ enum DavidCommand: String, CaseIterable, Identifiable {
         }
     }
 
-    var key: KeyEquivalent {
+    /// The text of the menu item.
+    var menuTitle: String {
+        let english = switch self {
+        case .playPause: "Play / Pause"
+        case .frameBack: "Previous Frame"
+        case .frameForward: "Next Frame"
+        case .back5: "Back 5 Seconds"
+        case .forward5: "Forward 5 Seconds"
+        case .slower: "Slower"
+        case .faster: "Faster"
+        case .previousStage: "Previous Stage"
+        case .nextStage: "Next Stage"
+        case .playThrough: "Play Through (Don’t Pause Between Stages)"
+        case .toggleBoard: "Switch Video / Whiteboard"
+        case .syncBack: "Previous Frame of Player Video"
+        case .syncForward: "Next Frame of Player Video"
+        case .mark: "Mark a Moment Here"
+        case .askAI: "Pause and Ask AI"
+        case .boxSelect: "Select Player and Track"
+        case .draw: "Draw Line / Arrow"
+        case .markers: "Show / Hide Number and Ring"
+        case .setStart: "Set Start"
+        case .setEnd: "Set End"
+        case .isPlayer: "Mark as “This Player”"
+        case .unclear: "Mark as “Unclear”"
+        case .notPlayer: "Mark as “Not This Player”"
+        case .pending: "Back to “To Review”"
+        case .confirmNext: "This Player, Next Clip"
+        case .nextPending: "Next Clip to Review"
+        case .previousClip: "Previous Clip"
+        case .nextClip: "Next Clip"
+        case .favorite: "Add / Remove Favorite"
+        }
+        return MenuLanguage.current.text(title, english)
+    }
+
+    /// The key used until the user chooses another one.
+    var standard: KeyCombo {
         switch self {
-        case .playPause: .space
-        case .frameBack, .back5: .leftArrow
-        case .frameForward, .forward5: .rightArrow
-        case .slower: "-"
-        case .faster: "="
-        case .previousStage, .nextStage: .tab
-        case .playThrough: "p"
-        case .toggleBoard: "b"
-        case .mark: "m"
-        case .askAI: "a"
-        case .boxSelect: "s"
-        case .draw: "d"
-        case .markers: "h"
-        case .setStart: "i"
-        case .setEnd: "o"
-        case .isPlayer: "1"
-        case .unclear: "2"
-        case .notPlayer: "3"
-        case .pending: "0"
-        case .confirmNext: .return
-        case .nextPending: "n"
-        case .previousClip: "["
-        case .nextClip: "]"
-        case .favorite: "f"
+        case .playPause: KeyCombo(.space)
+        case .frameBack: KeyCombo(.leftArrow)
+        case .frameForward: KeyCombo(.rightArrow)
+        case .back5: KeyCombo(.leftArrow, .shift)
+        case .forward5: KeyCombo(.rightArrow, .shift)
+        case .slower: KeyCombo("-")
+        case .faster: KeyCombo("=")
+        case .previousStage: KeyCombo(.tab, .shift)
+        case .nextStage: KeyCombo(.tab)
+        case .playThrough: KeyCombo("p")
+        case .toggleBoard: KeyCombo("b", .command)
+        case .syncBack: KeyCombo(.leftArrow, .option)
+        case .syncForward: KeyCombo(.rightArrow, .option)
+        case .mark: KeyCombo("m")
+        case .askAI: KeyCombo("a")
+        case .boxSelect: KeyCombo("s")
+        case .draw: KeyCombo("d")
+        case .markers: KeyCombo("h")
+        case .setStart: KeyCombo("i")
+        case .setEnd: KeyCombo("o")
+        case .isPlayer: KeyCombo("1")
+        case .unclear: KeyCombo("2")
+        case .notPlayer: KeyCombo("3")
+        case .pending: KeyCombo("0")
+        case .confirmNext: KeyCombo(.return)
+        case .nextPending: KeyCombo("n")
+        case .previousClip: KeyCombo("[", .command)
+        case .nextClip: KeyCombo("]", .command)
+        case .favorite: KeyCombo("f")
         }
     }
 
-    var modifiers: EventModifiers {
-        switch self {
-        case .back5, .forward5, .previousStage: .shift
-        case .toggleBoard, .previousClip, .nextClip: .command
-        default: []
-        }
-    }
+    var item: ShortcutItem { ShortcutItem(id: rawValue, title: menuTitle, menu: menuTitle, standard: standard) }
 
     /// The command a key press stands for, if any.
-    static func matching(_ event: NSEvent) -> DavidCommand? {
-        let flags = event.modifierFlags.intersection([.shift, .command, .option, .control])
-        let key: KeyEquivalent?
-        switch event.keyCode {
-        case 49: key = .space
-        case 48: key = .tab
-        case 123: key = .leftArrow
-        case 124: key = .rightArrow
-        case 36, 76: key = .return
-        default:
-            key = (event.charactersIgnoringModifiers?.lowercased().first).map { KeyEquivalent($0) }
-        }
-        guard let key else { return nil }
-        return allCases.first { command in
-            command.key == key && EventModifiers(flags) == command.modifiers
-        }
-    }
-
-    /// How the key is written in the overview, the way the menu shows it.
-    var keyLabel: String {
-        var text = ""
-        if modifiers.contains(.control) { text += "⌃" }
-        if modifiers.contains(.option) { text += "⌥" }
-        if modifiers.contains(.shift) { text += "⇧" }
-        if modifiers.contains(.command) { text += "⌘" }
-        switch key {
-        case .space: text += "空格"
-        case .leftArrow: text += "←"
-        case .rightArrow: text += "→"
-        case .tab: text += "Tab"
-        case .return: text += "↩"
-        default: text += String(key.character).uppercased()
-        }
-        return text
+    @MainActor static func matching(_ event: NSEvent, _ bindings: KeyBindings? = nil) -> DavidCommand? {
+        KeyCombo(event).flatMap((bindings ?? .shared).command)
     }
 }
 
@@ -294,16 +315,24 @@ struct MainWindowReader: NSViewRepresentable {
 
 /// The overview window: every command, grouped, with its key.
 struct ShortcutOverview: View {
+    @ObservedObject private var bindings = KeyBindings.shared
+    @Environment(\.openSettings) private var openSettings
+    @AppStorage(DavidSettingsView.tabKey) private var tab = DavidSettingsView.Tab.general
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text("快捷键").font(.title2.bold())
-                Text("所有快捷键也在菜单栏“操作”菜单中。在文字框里输入时，空格、字母和 Tab 照常输入文字。")
+                HStack {
+                    Text(L("快捷键")).font(.title2.bold())
+                    Spacer()
+                    Button(L("自定义…")) { tab = .shortcuts; openSettings() }
+                }
+                Text(L("所有快捷键也在菜单栏“\(DavidCommands.menuTitle)”菜单中。在文字框里输入时，空格、字母和 Tab 照常输入文字。"))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                section("页面", rows: SectionID.allCases.enumerated().map { ($0.element.title, "⌘\($0.offset + 1)") }
-                    + [("导入录像", "⌘O"), ("导出个人回放", "⌘E"), ("快捷键一览", "⌘/")])
-                ForEach(DavidCommand.Group.allCases, id: \.self) { group in
-                    section(group.rawValue, rows: DavidCommand.allCases.filter { $0.group == group }.map { ($0.title, $0.keyLabel) })
+                ForEach(ShortcutItem.groups) { group in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(group.title).font(.headline)
+                        ForEach(group.items) { item in row(item.title, bindings.combo(item).menuLabel) }
+                    }
                 }
             }
             .padding(24)
@@ -311,17 +340,15 @@ struct ShortcutOverview: View {
         .frame(width: 420, height: 640)
     }
 
-    private func section(_ title: String, rows: [(String, String)]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline)
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack {
-                    Text(row.0)
-                    Spacer()
-                    Text(row.1).font(.system(.callout, design: .rounded).weight(.semibold)).monospacedDigit()
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
-                }
+    private func row(_ title: String, _ key: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            if key.isEmpty { Text(L("未设置")).font(.callout).foregroundStyle(.secondary) }
+            else {
+                Text(key).font(.system(.callout, design: .rounded).weight(.semibold)).monospacedDigit()
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
             }
         }
     }

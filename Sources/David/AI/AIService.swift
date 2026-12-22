@@ -21,7 +21,12 @@ enum AIProvider: String, CaseIterable, Identifiable, Codable, Sendable {
 
 struct AIConnectionError: LocalizedError {
     let errorDescription: String?
-    init(_ description: String) { errorDescription = description }
+    /// The same in the language of the settings, where connections are tested.
+    let menuText: String
+    init(_ text: LocalizedText, reason: LocalizedText? = nil) {
+        errorDescription = String(localized: text) + (reason.map { String(localized: $0) } ?? "")
+        menuText = L(text) + (reason.map(L) ?? "")
+    }
 }
 
 struct AIConfiguration: Codable, Equatable, Sendable {

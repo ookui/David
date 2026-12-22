@@ -165,7 +165,9 @@ struct TechniqueView: View {
         transportRow.shortcuts("technique", refresh: 0) {
             [.playPause: { session.playing ? session.pause() : session.play() },
              .frameBack: { session.step(-1) },
-             .frameForward: { session.step(1) }]
+             .frameForward: { session.step(1) },
+             .syncBack: { session.step(-1) },
+             .syncForward: { session.step(1) }]
         }
     }
 
@@ -174,15 +176,13 @@ struct TechniqueView: View {
             Button { session.seek(0) } label: { Image(systemName: "backward.end.fill") }
                 .help("回到对齐起点")
             Button { session.step(-1) } label: { Image(systemName: "backward.frame.fill") }
-                .keyboardShortcut(.leftArrow, modifiers: .option)
-                .help("按本人录像后退一帧 ⌥←")
+                .help("按本人录像后退一帧", key: .syncBack)
             Button { session.playing ? session.pause() : session.play() } label: {
                 Image(systemName: session.playing ? "pause.fill" : "play.fill").frame(width: 20)
             }
             .help(session.playing ? "暂停" : "同步播放")
             Button { session.step(1) } label: { Image(systemName: "forward.frame.fill") }
-                .keyboardShortcut(.rightArrow, modifiers: .option)
-                .help("按本人录像前进一帧 ⌥→")
+                .help("按本人录像前进一帧", key: .syncForward)
             Text(TechniqueMath.clock(session.elapsed)).monospacedDigit()
             Slider(value: Binding(get: { session.elapsed }, set: { session.seek($0) }),
                    in: 0...max(0.001, session.span))

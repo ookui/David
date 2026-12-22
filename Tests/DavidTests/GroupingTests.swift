@@ -60,9 +60,12 @@ struct GroupingTests {
     @Test @MainActor func everyCommandHasAUniqueKey() {
         var seen = Set<String>()
         for command in DavidCommand.allCases {
-            #expect(seen.insert(command.keyLabel).inserted, "重复的快捷键 \(command.keyLabel)")
+            #expect(seen.insert(command.standard.label).inserted, "重复的快捷键 \(command.standard.label)")
             #expect(!command.title.isEmpty)
         }
+        #expect(Set(ShortcutItem.all.map(\.standard)).count == ShortcutItem.all.count)
+        #expect(Set(ShortcutItem.all.map(\.id)).count == ShortcutItem.all.count)
+        #expect(ShortcutItem.all.allSatisfy { KeyBindings.problem($0.standard, for: $0) == nil })
         let owner = "test"
         Shortcuts.shared.install(owner, [.playPause: {}, .nextStage: {}])
         #expect(Shortcuts.shared.available.isSuperset(of: [.playPause, .nextStage]))
@@ -122,18 +125,18 @@ struct ShortcutMatchingTests {
                          context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: code)!
     }
     @Test func keysMapToTheirCommands() {
-        #expect(DavidCommand.matching(key(" ", 49)) == .playPause)
-        #expect(DavidCommand.matching(key("\t", 48)) == .nextStage)
-        #expect(DavidCommand.matching(key("\u{19}", 48, .shift)) == .previousStage)
-        #expect(DavidCommand.matching(key("\u{F702}", 123, [.numericPad, .function])) == .frameBack)
-        #expect(DavidCommand.matching(key("\u{F703}", 124, [.shift, .numericPad, .function])) == .forward5)
-        #expect(DavidCommand.matching(key("\r", 36)) == .confirmNext)
-        #expect(DavidCommand.matching(key("2", 19)) == .unclear)
-        #expect(DavidCommand.matching(key("P", 35, .shift)) == nil)
-        #expect(DavidCommand.matching(key("p", 35)) == .playThrough)
-        #expect(DavidCommand.matching(key("[", 33, .command)) == .previousClip)
-        #expect(DavidCommand.matching(key("b", 11, .command)) == .toggleBoard)
-        #expect(DavidCommand.matching(key("b", 11)) == nil)
-        #expect(DavidCommand.matching(key("x", 7)) == nil)
+        #expect(DavidCommand.matching(key(" ", 49), KeyBindings(nil)) == .playPause)
+        #expect(DavidCommand.matching(key("\t", 48), KeyBindings(nil)) == .nextStage)
+        #expect(DavidCommand.matching(key("\u{19}", 48, .shift), KeyBindings(nil)) == .previousStage)
+        #expect(DavidCommand.matching(key("\u{F702}", 123, [.numericPad, .function]), KeyBindings(nil)) == .frameBack)
+        #expect(DavidCommand.matching(key("\u{F703}", 124, [.shift, .numericPad, .function]), KeyBindings(nil)) == .forward5)
+        #expect(DavidCommand.matching(key("\r", 36), KeyBindings(nil)) == .confirmNext)
+        #expect(DavidCommand.matching(key("2", 19), KeyBindings(nil)) == .unclear)
+        #expect(DavidCommand.matching(key("P", 35, .shift), KeyBindings(nil)) == nil)
+        #expect(DavidCommand.matching(key("p", 35), KeyBindings(nil)) == .playThrough)
+        #expect(DavidCommand.matching(key("[", 33, .command), KeyBindings(nil)) == .previousClip)
+        #expect(DavidCommand.matching(key("b", 11, .command), KeyBindings(nil)) == .toggleBoard)
+        #expect(DavidCommand.matching(key("b", 11), KeyBindings(nil)) == nil)
+        #expect(DavidCommand.matching(key("x", 7), KeyBindings(nil)) == nil)
     }
 }

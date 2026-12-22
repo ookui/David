@@ -10,8 +10,8 @@ struct AISettingsView: View {
 
     var body: some View {
         Form {
-            Section("分析服务") {
-                Picker("默认服务", selection: $ai.provider) {
+            Section(L("分析服务")) {
+                Picker(L("默认服务"), selection: $ai.provider) {
                     ForEach(AIProvider.allCases) { provider in
                         Text(provider.rawValue).tag(provider)
                     }
@@ -50,41 +50,41 @@ private struct AIConnectionForm: View {
         Section {
             if option == .codex {
                 HStack {
-                    TextField("CLI 路径", text: $draft.executablePath, prompt: Text("自动查找 codex"))
-                    Button("选择…") {
+                    TextField(L("CLI 路径"), text: $draft.executablePath, prompt: Text(L("自动查找 codex")))
+                    Button(L("选择…")) {
                         let panel = NSOpenPanel()
-                        panel.message = "请选择可信的 codex 可执行文件"
+                        panel.message = L("请选择可信的 codex 可执行文件")
                         panel.canChooseDirectories = false
                         panel.allowsMultipleSelection = false
                         if panel.runModal() == .OK, let url = panel.url { draft.executablePath = url.path }
                     }
                 }
                 if draft.executablePath.isEmpty {
-                    LabeledContent("自动查找") {
-                        Text(cliPath ?? "未找到 Codex CLI")
+                    LabeledContent(L("自动查找")) {
+                        Text(cliPath ?? L("未找到 Codex CLI"))
                             .lineLimit(1).truncationMode(.middle)
-                            .foregroundStyle(.secondary).help(cliPath ?? "请安装 Codex CLI 或手动选择路径")
+                            .foregroundStyle(.secondary).help(cliPath ?? L("请安装 Codex CLI 或手动选择路径"))
                     }
                 }
             } else {
-                TextField("接口根地址", text: Binding(
+                TextField(L("接口根地址"), text: Binding(
                     get: { draft.baseURL }, set: { value in
                         if draft.baseURL != value { secret = ""; hasKey = false }
                         draft.baseURL = value
                     }
                 )).autocorrectionDisabled().textContentType(.URL)
                 HStack {
-                    SecureField("API 密钥", text: $secret, prompt: Text(hasKey ? "已存入钥匙串，留空沿用" : "粘贴密钥"))
+                    SecureField(L("API 密钥"), text: $secret, prompt: Text(hasKey ? L("已存入钥匙串，留空沿用") : L("粘贴密钥")))
                     if hasKey {
-                        Button("移除", role: .destructive) { showDelete = true }
-                            .confirmationDialog("从钥匙串移除 \(option.rawValue) 的密钥？", isPresented: $showDelete) {
-                                Button("移除密钥", role: .destructive) { removeKey() }
-                                Button("取消", role: .cancel) {}
+                        Button(L("移除"), role: .destructive) { showDelete = true }
+                            .confirmationDialog(L("从钥匙串移除 \(option.rawValue) 的密钥？"), isPresented: $showDelete) {
+                                Button(L("移除密钥"), role: .destructive) { removeKey() }
+                                Button(L("取消"), role: .cancel) {}
                             } message: { Text(currentAddress) }
                     }
                 }
             }
-            TextField("模型", text: $draft.model, prompt: Text(option == .codex ? "留空使用 CLI 默认模型" : "模型 ID"))
+            TextField(L("模型"), text: $draft.model, prompt: Text(option == .codex ? L("留空使用 CLI 默认模型") : L("模型 ID")))
                 .autocorrectionDisabled()
         } header: {
             Text(title)
@@ -101,20 +101,20 @@ private struct AIConnectionForm: View {
                 let saved = try await AIKeychain.shared.contains(option, address: address)
                 if !Task.isCancelled { hasKey = saved }
             } catch {
-                if !Task.isCancelled { report(error.localizedDescription, error: true) }
+                if !Task.isCancelled { report(menuText(of: error), error: true) }
             }
         }
 
         Section {
             HStack {
-                Button("恢复默认值") { draft = option.defaults; secret = ""; status = "" }.disabled(operation != nil)
+                Button(L("恢复默认值")) { draft = option.defaults; secret = ""; status = "" }.disabled(operation != nil)
                 Spacer()
                 if operation != nil {
                     ProgressView().controlSize(.small)
-                    Button("取消") { operation?.cancel() }
+                    Button(L("取消")) { operation?.cancel() }
                 } else {
-                    Button("保存并测试") { save(test: true) }
-                    Button("保存") { save(test: false) }.buttonStyle(.borderedProminent)
+                    Button(L("保存并测试")) { save(test: true) }
+                    Button(L("保存")) { save(test: false) }.buttonStyle(.borderedProminent)
                 }
             }
             if !status.isEmpty {
@@ -123,7 +123,7 @@ private struct AIConnectionForm: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } footer: {
-            Text("测试只发送一句问候，可能产生费用。分析时，所选服务将收到本次分析的文字和选定画面。")
+            Text(L("测试只发送一句问候，可能产生费用。分析时，所选服务将收到本次分析的文字和选定画面。"))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .onDisappear { operation?.cancel() }
@@ -140,10 +140,10 @@ private struct AIConnectionForm: View {
 
     private var hint: String {
         switch option {
-        case .codex: return "使用本机 Codex CLI 的登录凭据，在临时目录中启动只读会话。首次使用请先在终端运行 codex login。"
-        case .chatGPT: return "请使用 OpenAI API 密钥。根地址须包含版本路径，程序会追加 /responses。更换地址后需重新配置密钥。"
-        case .claude: return "根地址须包含版本路径，程序会追加 /messages。密钥按接口地址保存在系统钥匙串。"
-        case .gemini: return "根地址须包含版本路径，程序会追加 /models/模型名:generateContent。密钥按接口地址保存在系统钥匙串。"
+        case .codex: return L("使用本机 Codex CLI 的登录凭据，在临时目录中启动只读会话。首次使用请先在终端运行 codex login。")
+        case .chatGPT: return L("请使用 OpenAI API 密钥。根地址须包含版本路径，程序会追加 /responses。更换地址后需重新配置密钥。")
+        case .claude: return L("根地址须包含版本路径，程序会追加 /messages。密钥按接口地址保存在系统钥匙串。")
+        case .gemini: return L("根地址须包含版本路径，程序会追加 /models/模型名:generateContent。密钥按接口地址保存在系统钥匙串。")
         }
     }
 
@@ -166,9 +166,9 @@ private struct AIConnectionForm: View {
                 if test {
                     _ = try await ai.analyze("你好，请只回复 OK。", images: [], using: option)
                 }
-                if !Task.isCancelled { report(test ? "已保存，\(option.rawValue) 连接正常。" : "已保存 \(option.rawValue) 设置。") }
+                if !Task.isCancelled { report(test ? L("已保存，\(option.rawValue) 连接正常。") : L("已保存 \(option.rawValue) 设置。")) }
             } catch {
-                if !Task.isCancelled { report(error.localizedDescription, error: true) }
+                if !Task.isCancelled { report(menuText(of: error), error: true) }
             }
         }
     }
@@ -181,8 +181,8 @@ private struct AIConnectionForm: View {
                 try await AIKeychain.shared.delete(option, address: address)
                 hasKey = false
                 secret = ""
-                report("已从钥匙串移除密钥。")
-            } catch { report(error.localizedDescription, error: true) }
+                report(L("已从钥匙串移除密钥。"))
+            } catch { report(menuText(of: error), error: true) }
         }
     }
 }

@@ -119,10 +119,7 @@ struct ReviewPlayer: View {
         .focusable()
         .focused($focused)
         .focusEffectDisabled()
-        .accessibilityLabel("录像，点击播放或暂停，左右方向键逐帧查看")
-        .onKeyPress(.space) { togglePlayback(); return .handled }
-        .onKeyPress(.leftArrow) { step(-1); return .handled }
-        .onKeyPress(.rightArrow) { step(1); return .handled }
+        .accessibilityLabel("录像，点击播放或暂停")
         .onKeyPress(.escape) { switchTool(.playback); return .handled }
     }
 
@@ -271,9 +268,9 @@ struct ReviewPlayer: View {
 
     private var transport: some View {
         HStack(spacing: 4) {
-            toolButton(deck.playing ? "pause.fill" : "play.fill", deck.playing ? "暂停  空格" : "播放  空格") { togglePlayback() }
-            toolButton("backward.end.fill", "上一帧  ←") { step(-1) }
-            toolButton("forward.end.fill", "下一帧  →") { step(1) }
+            toolButton(deck.playing ? "pause.fill" : "play.fill", deck.playing ? "暂停" : "播放", key: .playPause) { togglePlayback() }
+            toolButton("backward.end.fill", "上一帧", key: .frameBack) { step(-1) }
+            toolButton("forward.end.fill", "下一帧", key: .frameForward) { step(1) }
             toolButton("repeat", "循环播放", selected: deck.repeats) { deck.repeats.toggle() }
             Menu {
                 ForEach([0.125, 0.25, 0.5, 0.75, 1, 1.5, 2], id: \.self) { speed in
@@ -292,19 +289,19 @@ struct ReviewPlayer: View {
                 toolButton(markerVisible ? "person.crop.circle.badge.checkmark" : "person.crop.circle",
                            markerVisible ? "隐藏头顶号码和脚下圆圈" : "显示头顶号码和脚下圆圈", selected: markerVisible) { markerVisible.toggle() }
             }
-            toolButton("viewfinder", "点选或框选球员并追踪  S", title: "框选", selected: tool == .select) {
+            toolButton("viewfinder", "点选或框选球员并追踪", key: .boxSelect, title: "框选", selected: tool == .select) {
                 switchTool(tool == .select ? .playback : .select)
             }
-            toolButton("pencil.tip", "在暂停画面画线或箭头  D", title: "画线", selected: tool == .pen || tool == .arrow) {
+            toolButton("pencil.tip", "在暂停画面画线或箭头", key: .draw, title: "画线", selected: tool == .pen || tool == .arrow) {
                 switchTool(tool == .pen || tool == .arrow ? .playback : .pen)
             }
             markerMenu
             Spacer(minLength: 2)
-            toolButton("bookmark", "在此刻标记观察点  M", title: "标记") {
+            toolButton("bookmark", "在此刻标记观察点", key: .mark, title: "标记") {
                 deck.pause()
                 onBookmark(deck.position)
             }
-            toolButton("sparkles", "暂停并向 AI 提问  A", title: "AI 提问", selected: true) {
+            toolButton("sparkles", "暂停并向 AI 提问", key: .askAI, title: "AI 提问", selected: true) {
                 deck.pause()
                 onAsk(deck.position)
             }
@@ -345,7 +342,7 @@ struct ReviewPlayer: View {
             .help("定位背号和画线")
     }
 
-    private func toolButton(_ icon: String, _ help: String, title: String? = nil, selected: Bool = false,
+    private func toolButton(_ icon: String, _ help: String, key: DavidCommand? = nil, title: String? = nil, selected: Bool = false,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
@@ -357,7 +354,7 @@ struct ReviewPlayer: View {
             .foregroundStyle(selected ? Color.reviewCyan : Color.white)
             .background(selected ? Color.reviewCyan.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).help(help).accessibilityLabel(help)
+        }.buttonStyle(.plain).help(help, key: key).accessibilityLabel(help)
     }
 
     private static func rateLabel(_ value: Double) -> String { String(format: "%g×", value) }

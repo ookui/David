@@ -48,8 +48,8 @@ struct SourceView: View {
                         store.ask(game,c,time:t)
                     }, advice: game.clips.filter { $0.sourceID == movie.id && $0.status != .excluded }.flatMap { $0.board.videoAdvice })
                 HStack {
-                    Button(a.map { "起点  " + clock($0) } ?? "设为起点") { a = time }.help("设为起点  I")
-                    Button(b.map { "终点  " + clock($0) } ?? "设为终点") { b = time }.help("设为终点  O")
+                    Button(a.map { "起点  " + clock($0) } ?? "设为起点") { a = time }.help("设为起点",key:.setStart)
+                    Button(b.map { "终点  " + clock($0) } ?? "设为终点") { b = time }.help("设为终点",key:.setEnd)
                     Button("保存选段") {
                         if let a, let b, b > a { store.capture(game,movie,at:(a+b)/2,bounds:a...b) }
                     }.disabled((b ?? 0)-(a ?? movie.duration) < 0.15)

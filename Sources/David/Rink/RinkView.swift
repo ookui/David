@@ -316,7 +316,7 @@ struct RinkView: View {
                 Text("白板").tag(true)
             }.pickerStyle(.segmented).labelsHidden().frame(width:150).disabled(draft != nil)
             Button { showBoard = !boardShown } label: { Image(systemName:"arrow.left.arrow.right") }
-                .help("切换录像 / 白板 ⌘B").disabled(draft != nil)
+                .help("切换录像 / 白板",key:.toggleBoard).disabled(draft != nil)
             Toggle(isOn:$showLinks) {
                 Label("队友阵型",systemImage:"point.3.connected.trianglepath.dotted")
             }
@@ -868,14 +868,14 @@ struct RinkView: View {
             }
             HStack(spacing:10) {
                 if coaching && !report.stages.isEmpty {
-                    Button { stepStage(-1) } label: { Image(systemName:"backward.end.fill") }.help("上一阶段  ⇧Tab")
+                    Button { stepStage(-1) } label: { Image(systemName:"backward.end.fill") }.help("上一阶段",key:.previousStage)
                     Button { player.toggle() } label: {
                         Label(player.playing ? "暂停" : "播放",systemImage:player.playing ? "pause.fill" : "play.fill")
                     }
                     .buttonStyle(.borderedProminent).disabled(!player.available)
-                    .help(playAll ? "从当前位置连续播放或暂停  空格" : "从当前位置播放，到段尾暂停  空格")
-                    Button { stepStage(1) } label: { Image(systemName:"forward.end.fill") }.help("下一阶段  Tab")
-                    Toggle("连续播放",isOn:$playAll).toggleStyle(.checkbox).help("取消勾选后在每段结尾暂停，播放速度保持不变  P")
+                    .help(playAll ? "从当前位置连续播放或暂停" : "从当前位置播放，到段尾暂停",key:.playPause)
+                    Button { stepStage(1) } label: { Image(systemName:"forward.end.fill") }.help("下一阶段",key:.nextStage)
+                    Toggle("连续播放",isOn:$playAll).toggleStyle(.checkbox).help("取消勾选后在每段结尾暂停，播放速度保持不变",key:.playThrough)
                     Divider().frame(height:16)
                     Button { player.step(-1) } label: { Image(systemName:"backward.frame.fill") }.help("上一帧")
                     Button { player.step(1) } label: { Image(systemName:"forward.frame.fill") }.help("下一帧")
